@@ -30,7 +30,12 @@
     <p id="year-estimates" class="revenue-muted revenue-note" hidden></p>
     <p id="year-unclassified" class="revenue-muted revenue-note" hidden></p>
   </section>
-  <section class="revenue-section"><h2>Monthly totals</h2><div class="revenue-table-wrap"><table class="revenue-table"><thead><tr><th scope="col">Month</th><th scope="col">Source</th><th scope="col">Status</th><th scope="col" class="numeric">Cleanroom</th><th scope="col" class="numeric">SMCL</th><th scope="col" class="numeric">Electron Microscopy</th><th scope="col" class="numeric">Three labs</th><th scope="col" class="numeric">Other charges</th><th scope="col" class="numeric">Total revenue</th></tr></thead><tbody id="yearly-rows"></tbody></table></div></section>
+  <section class="revenue-section">
+    <h2>Year-over-year trends</h2>
+    <p class="revenue-muted">Includes only closed months with data in both years. Each lab requires a breakdown in both years. Changes are unavailable for missing or nonpositive baselines.</p>
+    <div class="revenue-table-wrap"><table class="revenue-table"><thead><tr><th>Revenue</th><th class="numeric">Matched months</th><th class="numeric" id="prior-year"></th><th class="numeric" id="selected-year"></th><th class="numeric">Change</th></tr></thead><tbody id="comparisons"></tbody></table></div>
+  </section>
+  <section class="revenue-section"><h2>Monthly totals</h2><p class="revenue-muted">The current month may be incomplete. Monthly changes compare consecutive months, including December to January.</p><div class="revenue-table-wrap"><table class="revenue-table"><thead><tr><th scope="col">Month</th><th scope="col">Source</th><th scope="col">Status</th><th scope="col" class="numeric">Cleanroom</th><th scope="col" class="numeric">SMCL</th><th scope="col" class="numeric">Electron Microscopy</th><th scope="col" class="numeric">Three labs</th><th scope="col" class="numeric">Other charges</th><th scope="col" class="numeric">Total revenue</th><th class="numeric">Prior year</th><th class="numeric">Monthly change</th><th class="numeric">Yearly change</th></tr></thead><tbody id="yearly-rows"></tbody></table></div></section>
 </div>
 {% endblock %}
-{% block scripts %}<script src="{{ url_for('static', filename='vendor/chart.umd.js') }}"></script><script src="{{ url_for('static', filename='revenue_viewport.js') }}"></script><script src="{{ url_for('static', filename='revenue_yearly.js') }}"></script>{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='vendor/chart.umd.js') }}"></script><script src="{{ url_for('static', filename='revenue_viewport.js') }}"></script><script src="{{ url_for('static', filename='revenue_yearly.js') }}?v=20261214"></script>{% endblock %}

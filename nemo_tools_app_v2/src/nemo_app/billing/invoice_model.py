@@ -47,10 +47,22 @@ class InvoiceDocument:
     lab_totals: dict[str, float]
     projects: tuple[ProjectSummary, ...]
     generated_at: dt.datetime
+    purchase_order: str = ""
 
     @property
     def usage_total(self) -> float:
         return round(sum(self.lab_totals.values()), 2)
+
+    @property
+    def summary_lab_totals(self) -> dict[str, float]:
+        return {lab: total for lab, total in self.lab_totals.items() if lab != "Consumable"}
+
+    @property
+    def gold_deposition_subtotal(self) -> tuple[float, float] | None:
+        gold = self.lines.loc[self.lines["Type"].astype(str).str.lower().eq("gold_deposition")]
+        if gold.empty:
+            return None
+        return float(gold["Quantity"].sum()), round(float(gold["Cost"].sum()), 2)
 
     @property
     def invoice_total(self) -> float:

@@ -6,9 +6,9 @@ from flask import Blueprint, jsonify, render_template, request, url_for
 
 from nemo_app.nemo.billing import billing_month_dates
 from nemo_app.reports.badger import BadgerHistory
-from nemo_app.reports.yearly_revenue import yearly_revenue
+from nemo_app.reports.yearly_revenue import add_comparisons, yearly_revenue
 
-from ..common import checkbox, config, job_store, read_only_api_secrets
+from ..common import checkbox, config, enqueue_job, job_store, read_only_api_secrets
 
 revenue_blueprint = Blueprint("revenue", __name__)
 
@@ -56,7 +56,7 @@ def analyze():
             raise ValueError("Enter your NEMO API token.")
     except ValueError as exc:
         return jsonify(error=str(exc)), 400
-    identifier = job_store().enqueue(
+    identifier = enqueue_job(
         "revenue",
         title=f"Revenue analysis {period}",
         payload={"billing_month": period, "apply_hourly_caps": checkbox("apply_hourly_caps")},
@@ -87,6 +87,8 @@ def yearly_data():
             )
 
         data = yearly_revenue(year, today=today, monthly_report=monthly)
+        prior = yearly_revenue(year - 1, today=today, monthly_report=monthly) if year > 1 else None
+        add_comparisons(data, prior, today)
     except ValueError as exc:
         return jsonify(error=str(exc)), 400
     response = jsonify(data)

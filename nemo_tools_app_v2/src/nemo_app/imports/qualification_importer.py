@@ -39,6 +39,7 @@ class QualificationImportResult:
     invalid_tool_count: int
     dry_run: bool
     issues: tuple[str, ...]
+    changes: tuple[dict, ...] = ()
 
 
 def _text(value: object) -> str:
@@ -187,15 +188,29 @@ def run_qualification_import(
 
     created = updated = unchanged = missing_users = invalid_tools = 0
     issues = list(parse_issues)
+    changes = []
+    seen = set()
     total = len(rows)
     for current, row in enumerate(rows, 1):
         user_id = users.get(row.email)
+        entry = (row.email, row.tool_id)
+        change = dict(
+            row=row.number,
+            user=row.email,
+            tool=row.tool_id,
+            date=row.qualified_on,
+            repeated="Yes" if entry in seen else "No",
+            action="Missing user",
+        )
+        seen.add(entry)
+        changes.append(change)
         if user_id is None:
             missing_users += 1
             issue = f"Row {row.number}: no NEMO user found for {row.email}"
             issues.append(issue)
             write_log(issue)
         elif row.tool_id not in tools:
+            change["action"] = "Invalid tool"
             invalid_tools += 1
             issue = f"Row {row.number}: tool ID {row.tool_id} was not found in NEMO"
             issues.append(issue)
@@ -212,6 +227,7 @@ def run_qualification_import(
             if existing is None:
                 result = client.post("qualifications/", payload)
                 qualifications[key] = result
+                change["action"] = "New qualification"
                 created += 1
                 write_log(
                     f"Row {row.number}: created qualification for user {user_id}, "
@@ -226,12 +242,14 @@ def run_qualification_import(
                     )
                 result = client.patch(f"qualifications/{qualification_id}/", payload)
                 qualifications[key] = {**existing, **result}
+                change["action"] = "Update date"
                 updated += 1
                 write_log(
                     f"Row {row.number}: updated qualification {qualification_id} "
                     f"to {row.qualified_on}"
                 )
             else:
+                change["action"] = "Unchanged"
                 unchanged += 1
                 write_log(f"Row {row.number}: qualification already has date {row.qualified_on}")
         if progress:
@@ -252,4 +270,5 @@ def run_qualification_import(
         invalid_tool_count=invalid_tools,
         dry_run=client.dry_run,
         issues=tuple(issues),
+        changes=tuple(changes),
     )

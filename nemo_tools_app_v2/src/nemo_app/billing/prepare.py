@@ -67,7 +67,8 @@ def is_staff_charge(row: pd.Series) -> bool:
 
 
 def _classify_usage(
-    frame: pd.DataFrame, consumable_labs: dict[str, str] | None = None,
+    frame: pd.DataFrame,
+    consumable_labs: dict[str, str] | None = None,
     tool_labs: dict[str, str] | None = None,
     tools_by_id: dict[int, str] | None = None,
 ) -> pd.DataFrame:
@@ -87,8 +88,7 @@ def _classify_usage(
         live_labs = result["Item"].apply(normalize_tool_key).map(labs)
         if tools_by_id and "Tool ID" in result:
             id_labs = {
-                tool_id: labs.get(normalize_tool_key(name))
-                for tool_id, name in tools_by_id.items()
+                tool_id: labs.get(normalize_tool_key(name)) for tool_id, name in tools_by_id.items()
             }
             live_labs = result["Tool ID"].map(id_labs).combine_first(live_labs)
         result["Lab"] = live_labs.combine_first(result["Lab"])
@@ -145,6 +145,7 @@ def prepare_usage_dataframe(
     filter_invoice_quantities: bool = False,
     apply_hourly_caps: bool = True,
     apply_caps: bool = True,
+    audit: dict[str, float] | None = None,
 ) -> pd.DataFrame:
     missing = REQUIRED_USAGE_COLUMNS - set(source.columns)
     if missing:
@@ -168,6 +169,8 @@ def prepare_usage_dataframe(
         ].copy()
     result["Cost"] = pd.to_numeric(result["Cost"], errors="coerce").fillna(0.0)
     result["Quantity"] = pd.to_numeric(result["Quantity"], errors="coerce")
+    if audit is not None:
+        audit["Eligible applications"] = float(result["Cost"].sum())
     result = _classify_usage(result, consumable_labs, tool_labs, tools_by_id)
 
     if tools_by_id and adjustment_requests:
@@ -179,6 +182,8 @@ def prepare_usage_dataframe(
         )
         result = _classify_usage(result, consumable_labs, tool_labs, tools_by_id)
 
+    if audit is not None:
+        audit["Approved adjustments"] = float(result["Cost"].sum())
     if filter_invoice_quantities:
         result = filter_invoice_quantity_rows(result)
     result["Period"] = [
@@ -187,6 +192,8 @@ def prepare_usage_dataframe(
     ]
     result["Billable User Key"] = result.apply(billable_user_key, axis=1)
 
+    if audit is not None:
+        audit["Minimum quantities"] = float(result["Cost"].sum())
     if apply_caps:
         result = (
             apply_max_session_charge_caps(result)
@@ -195,6 +202,8 @@ def prepare_usage_dataframe(
         )
         result = apply_project_charge_caps(result)
 
+    if audit is not None:
+        audit["Session and project caps"] = float(result["Cost"].sum())
     result["Subsidy"] = 0.0
     cdg = result["Application identifier"].str.upper().eq("CDG")
     result.loc[cdg, "Subsidy"] = result.loc[cdg, "Cost"] / 9.0

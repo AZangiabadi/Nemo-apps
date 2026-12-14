@@ -60,6 +60,25 @@ class GoldAuditTests(unittest.TestCase):
             {},
         )
 
+    def test_log_reader_warning_is_audited_without_discarding_logged_thickness(self):
+        usage = self.usage(
+            1, dt.datetime(2026, 10, 26, 16, 9), dt.datetime(2026, 10, 26, 18, 3), 2767
+        )
+        warned_log = LoggedGoldRun(
+            system="Angstrom UHV",
+            start=dt.datetime(2026, 10, 26, 17, 0),
+            thickness_nm=304.555,
+            run_id="lucia-run",
+            source="Pocket 1",
+            source_file="uhv/lucia-run.csv",
+            warning="No deposit phase; used layer/source data",
+        )
+
+        report = build_gold_audit_report([usage], [warned_log])
+
+        self.assertIn("No deposit phase", report.rows[0].notes)
+        self.assertEqual(billable_logged_thickness(report), {1: 304.555})
+
     def usage(
         self,
         event_id: int,

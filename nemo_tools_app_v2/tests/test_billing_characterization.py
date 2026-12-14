@@ -30,7 +30,8 @@ class BillingCharacterizationTests(unittest.TestCase):
         source = usage_frame().iloc[[0]].copy()
         source["Tool ID"] = 26
         prepared = prepare_usage_dataframe(
-            source, tools_by_id={26: "Renamed PECVD"},
+            source,
+            tools_by_id={26: "Renamed PECVD"},
             tool_labs={"Renamed PECVD": "SMCL"},
         )
         self.assertEqual(prepared.iloc[0]["Lab"], "SMCL")
@@ -45,9 +46,9 @@ class BillingCharacterizationTests(unittest.TestCase):
                     source = usage_frame()
                     source[column] = [value, value, False, False, False]
                     prepared = prepare_usage_dataframe(source)
-                    self.assertNotIn("Ada Lovelace", prepared.loc[
-                        ~prepared["IsConsumable"], "User"
-                    ].tolist())
+                    self.assertNotIn(
+                        "Ada Lovelace", prepared.loc[~prepared["IsConsumable"], "User"].tolist()
+                    )
                     self.assertNotIn("Original Quantity", prepared.columns)
 
     def test_waived_filter_keeps_false_and_missing_flags(self) -> None:

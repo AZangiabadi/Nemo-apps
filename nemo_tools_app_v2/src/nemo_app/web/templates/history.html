@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+{% block title %}Jobs &amp; system health{% endblock %}
+{% block content %}
+<header class="workspace-heading"><div><h1>Recent jobs</h1>
+<p>Jobs started in this browser session. Completed and failed runs expire after {{ retention }} days. Times are UTC.</p></div>
+<a class="button secondary" href="{{ request.full_path }}">Refresh</a></header>
+<section class="panel">
+<div class="metrics">
+  <div>Worker<strong>{{ 'Online' if health.online else 'No recent signal' }}</strong></div>
+  <div>Queued<strong>{{ health.counts.get('pending',0) }}</strong></div>
+  <div>Running<strong>{{ health.counts.get('running',0) }}</strong></div>
+  <div>Awaiting cleanup<strong>{{ health.retries }}</strong></div>
+</div>
+<details><summary>System health and integrations</summary>
+<p>Last worker signal {{ health.worker.seen if health.worker else 'unavailable' }}. Counts cover the whole app. Configuration is shown without contacting external services.</p>
+<ul>{% for name, enabled in integrations.items() %}<li>{{ name }} · {{ 'Configured' if enabled else 'No server setting' }}</li>{% endfor %}
+<li>Purchase orders · {{ ('Enabled' if health.worker.po_enabled else 'Disabled') if health.online else 'Unknown' }}</li></ul>
+</details>
+{% if rows %}
+<div class="table-wrap"><table><thead><tr><th>Started or queued</th><th>Workflow</th><th>Status</th><th>Latest update</th></tr></thead>
+<tbody>{% for row in rows %}<tr><td>{{ row.created_at[:16]|replace('T',' ') }}</td>
+<td><a href="{{ url_for('jobs.detail',job_id=row.id) }}">{{ row.title }}</a></td>
+<td><span class="pill {{ row.status }}">{{ row.status|title }}</span></td><td>{{ row.summary or 'Waiting for a worker' }}</td></tr>{% endfor %}</tbody></table></div>
+{% else %}<p>No jobs on this page. <a href="/">Choose a workflow</a></p>{% endif %}
+<div class="actions">{% if page>1 %}<a href="?page={{ page-1 }}">Newer</a>{% endif %}{% if more %}<a href="?page={{ page+1 }}">Older</a>{% endif %}</div>
+</section>
+{% endblock %}

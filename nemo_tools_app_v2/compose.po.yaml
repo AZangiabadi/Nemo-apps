@@ -1,0 +1,13 @@
+services:
+  worker:
+    environment:
+      NEMO_PO_SPREADSHEET_ID: ${NEMO_PO_SPREADSHEET_ID:?Set the private PO spreadsheet ID}
+      NEMO_PO_SHEET_TAB: ${NEMO_PO_SHEET_TAB:?Set the PO spreadsheet tab}
+      NEMO_PO_CREDENTIALS_FILE: /run/nemo-po/reader.json
+    volumes:
+      - type: bind
+        source: ${NEMO_PO_HOST_KEY_FILE:?Set the absolute path to the private PO credential}
+        target: /run/nemo-po/reader.json
+        read_only: true
+        bind:
+          create_host_path: false

@@ -75,6 +75,10 @@ class SecretCipher:
         return {str(key): str(item) for key, item in payload.items()}
 
 
+class LostClaim(RuntimeError):
+    """The job is no longer assigned to this execution."""
+
+
 class JobStore:
     def __init__(self, path: Path, *, cipher: SecretCipher):
         self.path = path
@@ -103,6 +107,10 @@ class JobStore:
         with self._connection() as connection:
             connection.executescript(
                 """
+                CREATE TABLE IF NOT EXISTS worker_status (
+                    id INTEGER PRIMARY KEY, seen TEXT NOT NULL, po_enabled INTEGER NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS cleanup_queue (job_id TEXT PRIMARY KEY);
                 CREATE TABLE IF NOT EXISTS jobs (
                     id TEXT PRIMARY KEY,
                     kind TEXT NOT NULL,
@@ -139,11 +147,19 @@ class JobStore:
                 );
                 """
             )
+            connection.execute("BEGIN IMMEDIATE")
             columns = {row["name"] for row in connection.execute("PRAGMA table_info(jobs)")}
             if "heartbeat_at" not in columns:
                 connection.execute(
                     "ALTER TABLE jobs ADD COLUMN heartbeat_at TEXT NOT NULL DEFAULT ''"
                 )
+            if "owner" not in columns:
+                connection.execute("ALTER TABLE jobs ADD COLUMN owner TEXT NOT NULL DEFAULT ''")
+                connection.execute(
+                    "INSERT OR IGNORE INTO cleanup_queue SELECT id FROM jobs WHERE status='expired'"
+                )
+                self._scrub_expired(connection)
+            connection.execute("CREATE INDEX IF NOT EXISTS jobs_owner ON jobs(owner, created_at)")
             for row in connection.execute(
                 "SELECT id, result_json FROM jobs WHERE kind='revenue' AND status='completed'"
             ).fetchall():
@@ -193,6 +209,7 @@ class JobStore:
         secrets: dict[str, str] | None = None,
         title: str | None = None,
         job_id: str | None = None,
+        owner: str = "",
     ) -> str:
         identifier = job_id or str(uuid.uuid4())
         with self._connection() as connection:
@@ -200,16 +217,17 @@ class JobStore:
             connection.execute(
                 """
                 INSERT INTO jobs (
-                    id, kind, status, title, payload_json, secrets_encrypted, created_at
-                ) VALUES (?, ?, 'pending', ?, ?, ?, ?)
+                    id, kind, status, title, payload_json, secrets_encrypted, created_at, owner
+                ) VALUES (?, ?, 'pending', ?, ?, ?, ?, ?)
                 """,
                 (
                     identifier,
                     kind,
                     title or kind.replace("_", " ").title(),
                     _json_dumps(payload),
-                    self.cipher.encrypt(secrets or {}),
+                    self.cipher.encrypt(secrets) if secrets else None,
                     _now(),
+                    owner,
                 ),
             )
             self._insert_log(connection, identifier, "Job queued")
@@ -267,39 +285,69 @@ class JobStore:
         return self.cipher.decrypt(row["secrets_encrypted"])
 
     def claim_next(self, worker_id: str) -> Job | None:
-        connection = self._connect()
-        try:
-            connection.execute("BEGIN IMMEDIATE")
-            row = connection.execute(
-                "SELECT * FROM jobs WHERE status = 'pending' ORDER BY created_at LIMIT 1"
-            ).fetchone()
-            if row is None:
-                connection.execute("COMMIT")
-                return None
-            started = _now()
-            connection.execute(
-                """
-                UPDATE jobs SET status='running', started_at=?, heartbeat_at=?, worker_id=?
-                WHERE id=? AND status='pending'
-                """,
-                (started, started, worker_id, row["id"]),
-            )
-            updated = connection.execute("SELECT * FROM jobs WHERE id=?", (row["id"],)).fetchone()
-            connection.execute("COMMIT")
-            return self._job(updated, secrets=self.cipher.decrypt(updated["secrets_encrypted"]))
-        except Exception:
-            connection.execute("ROLLBACK")
-            raise
-        finally:
-            connection.close()
+        while True:
+            with self._connection() as connection:
+                connection.execute("BEGIN IMMEDIATE")
+                row = connection.execute(
+                    "SELECT * FROM jobs WHERE status='pending' ORDER BY created_at,rowid LIMIT 1"
+                ).fetchone()
+                if row is None:
+                    return None
+                started = _now()
+                try:
+                    secrets = self.cipher.decrypt(row["secrets_encrypted"])
+                except ValueError:
+                    error = "Cannot read job credentials. Check the worker key and resubmit."
+                    connection.execute(
+                        "UPDATE jobs SET status='failed',summary='Job failed',error=?,"
+                        "finished_at=?,secrets_encrypted=NULL WHERE id=?",
+                        (error, started, row["id"]),
+                    )
+                    self._insert_log(connection, row["id"], error)
+                    continue
+                claim = f"{worker_id}/{uuid.uuid4().hex}"
+                connection.execute(
+                    "UPDATE jobs SET status='running',started_at=?,heartbeat_at=?,"
+                    "worker_id=? WHERE id=?",
+                    (started, started, claim, row["id"]),
+                )
+                updated = connection.execute(
+                    "SELECT * FROM jobs WHERE id=?", (row["id"],)
+                ).fetchone()
+                return self._job(updated, secrets=secrets)
 
-    def append_log(self, job_id: str, message: str) -> None:
+    def heartbeat(self, job: Job | None = None) -> None:
         with self._connection() as connection:
-            created_at = self._insert_log(connection, job_id, message)
+            now = _now()
             connection.execute(
-                "UPDATE jobs SET heartbeat_at=? WHERE id=? AND status='running'",
-                (created_at, job_id),
+                "INSERT OR REPLACE INTO worker_status VALUES(1,?,?)",
+                (now, bool(os.getenv("NEMO_PO_SPREADSHEET_ID", "").strip())),
             )
+            if job:
+                self._check(
+                    connection.execute(
+                        "UPDATE jobs SET heartbeat_at=? WHERE id=? AND worker_id=? AND "
+                        "status='running'",
+                        (now, job.id, job.worker_id),
+                    )
+                )
+
+    @staticmethod
+    def _check(cursor: sqlite3.Cursor) -> None:
+        if cursor.rowcount != 1:
+            raise LostClaim("This job has been reassigned or stopped")
+
+    def append_log(self, job_id: str, message: str, *, worker_id: str) -> None:
+        with self._connection() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            self._check(
+                connection.execute(
+                    "UPDATE jobs SET heartbeat_at=? WHERE id=? AND status='running' AND "
+                    "worker_id=?",
+                    (_now(), job_id, worker_id),
+                )
+            )
+            self._insert_log(connection, job_id, message)
 
     def logs(self, job_id: str, *, limit: int = 400) -> list[str]:
         with self._connection() as connection:
@@ -309,46 +357,51 @@ class JobStore:
             ).fetchall()
         return [row["message"] for row in reversed(rows)]
 
-    def progress(self, job_id: str, current: int, total: int, summary: str) -> None:
+    def progress(
+        self, job_id: str, current: int, total: int, summary: str, *, worker_id: str
+    ) -> None:
         with self._connection() as connection:
-            connection.execute(
+            cursor = connection.execute(
                 """
                 UPDATE jobs SET current=?, total=?, summary=?, heartbeat_at=?
-                WHERE id=? AND status='running'
+                WHERE id=? AND status='running' AND worker_id=?
                 """,
-                (max(0, current), max(0, total), summary, _now(), job_id),
+                (max(0, current), max(0, total), summary, _now(), job_id, worker_id),
             )
+            self._check(cursor)
 
-    def complete(self, job_id: str, *, summary: str, result: dict[str, Any]) -> None:
+    def complete(
+        self, job_id: str, *, worker_id: str, summary: str, result: dict[str, Any]
+    ) -> None:
         with self._connection() as connection:
             connection.execute("BEGIN IMMEDIATE")
             cursor = connection.execute(
                 """
-                UPDATE jobs SET status='completed', summary=?, result_json=?,
+                UPDATE jobs SET status='completed', current=total, summary=?, result_json=?,
                     secrets_encrypted=CASE WHEN kind='newsletter_compare'
                         THEN secrets_encrypted ELSE NULL END, finished_at=?
-                WHERE id=? AND status='running'
+                WHERE id=? AND status='running' AND worker_id=?
                 """,
-                (summary, _json_dumps(result), _now(), job_id),
+                (summary, _json_dumps(result), _now(), job_id, worker_id),
             )
-            if cursor.rowcount != 1:
-                raise RuntimeError(f"Job {job_id!r} is not running")
+            self._check(cursor)
             self._save_revenue_snapshot(connection, job_id, result)
             self._insert_log(connection, job_id, summary)
 
-    def fail(self, job_id: str, *, error: str, log_message: str | None = None) -> None:
+    def fail(
+        self, job_id: str, *, worker_id: str, error: str, log_message: str | None = None
+    ) -> None:
         with self._connection() as connection:
             connection.execute("BEGIN IMMEDIATE")
             cursor = connection.execute(
                 """
                 UPDATE jobs SET status='failed', summary='Job failed', error=?,
                     secrets_encrypted=NULL, finished_at=?
-                WHERE id=? AND status='running'
+                WHERE id=? AND status='running' AND worker_id=?
                 """,
-                (error, _now(), job_id),
+                (error, _now(), job_id, worker_id),
             )
-            if cursor.rowcount != 1:
-                raise RuntimeError(f"Job {job_id!r} is not running")
+            self._check(cursor)
             self._insert_log(connection, job_id, log_message or error)
 
     def recover_stale_jobs(self, stale_seconds: int) -> int:
@@ -356,30 +409,105 @@ class JobStore:
             timespec="seconds"
         )
         with self._connection() as connection:
-            cursor = connection.execute(
-                """
-                UPDATE jobs SET status='pending', worker_id='', started_at='',
-                    heartbeat_at='', summary='Recovered after a worker interruption'
-                WHERE status='running' AND (heartbeat_at='' OR heartbeat_at < ?)
-                """,
+            connection.execute("BEGIN IMMEDIATE")
+            rows = connection.execute(
+                "SELECT id,kind,payload_json FROM jobs WHERE status='running' AND heartbeat_at < ?",
                 (cutoff,),
-            )
-            return cursor.rowcount
+            ).fetchall()
+            for row in rows:
+                # Remote writes may have succeeded before a crash. Never replay them blindly.
+                unsafe = row["kind"] == "newsletter_add" or (
+                    row["kind"] in {"user_import", "qualification_import", "replacement"}
+                    and not json.loads(row["payload_json"]).get("dry_run", True)
+                )
+                if unsafe:
+                    error = "Worker interrupted. Check remote changes before resubmitting."
+                    connection.execute(
+                        "UPDATE jobs SET status='failed',error=?,summary=?,finished_at=?,"
+                        "secrets_encrypted=NULL WHERE id=?",
+                        (error, error, _now(), row["id"]),
+                    )
+                else:
+                    connection.execute(
+                        "UPDATE jobs SET status='pending',worker_id='',started_at='',"
+                        "heartbeat_at='',current=0,total=0,summary='Recovered after a "
+                        "worker interruption' WHERE id=?",
+                        (row["id"],),
+                    )
+            return len(rows)
+
+    @staticmethod
+    def _scrub_expired(connection):
+        connection.execute(
+            "DELETE FROM job_logs WHERE job_id IN (SELECT job_id FROM cleanup_queue)"
+        )
+        connection.execute(
+            "UPDATE jobs SET payload_json='{}',result_json='{}',secrets_encrypted=NULL,"
+            "error='',summary='Files and details have expired',owner='' WHERE id IN (SELECT "
+            "job_id FROM cleanup_queue)"
+        )
 
     def expire_before(self, cutoff: dt.datetime) -> list[str]:
-        cutoff_text = cutoff.astimezone(dt.UTC).isoformat(timespec="seconds")
         with self._connection() as connection:
-            rows = connection.execute(
-                "SELECT id FROM jobs WHERE status IN ('completed','failed') AND finished_at < ?",
-                (cutoff_text,),
-            ).fetchall()
-            identifiers = [row["id"] for row in rows]
-            connection.executemany(
-                "UPDATE jobs SET status='expired', result_json='{}', secrets_encrypted=NULL "
-                "WHERE id=?",
-                [(identifier,) for identifier in identifiers],
+            connection.execute("BEGIN IMMEDIATE")
+            connection.execute(
+                "INSERT OR IGNORE INTO cleanup_queue SELECT id FROM jobs WHERE status IN "
+                "('completed','failed') AND finished_at < ?",
+                (cutoff.astimezone(dt.UTC).isoformat(timespec="seconds"),),
             )
-        return identifiers
+            connection.execute(
+                "UPDATE jobs SET status='expired' WHERE id IN (SELECT job_id FROM cleanup_queue)"
+            )
+            self._scrub_expired(connection)
+            return [row[0] for row in connection.execute("SELECT job_id FROM cleanup_queue")]
+
+    def cleaned(self, job_id: str):
+        with self._connection() as connection:
+            connection.execute("DELETE FROM cleanup_queue WHERE job_id=?", (job_id,))
+
+    def recent(self, owner: str, offset: int = 0):
+        with self._connection() as connection:
+            return connection.execute(
+                "SELECT id,title,status,summary,created_at FROM jobs WHERE owner=? AND "
+                "owner<>'' ORDER BY created_at DESC,rowid DESC LIMIT 26 OFFSET ?",
+                (owner, offset),
+            ).fetchall()
+
+    def health(self):
+        with self._connection() as connection:
+            worker = connection.execute("SELECT * FROM worker_status").fetchone()
+            counts = dict(
+                connection.execute(
+                    "SELECT status,count(*) FROM jobs WHERE status IN ('running','pending') "
+                    "GROUP BY status"
+                )
+            )
+            retries = connection.execute("SELECT count(*) FROM cleanup_queue").fetchone()[0]
+        return dict(
+            counts=counts,
+            retries=retries,
+            worker=worker,
+            online=bool(
+                worker
+                and dt.datetime.now(dt.UTC) - dt.datetime.fromisoformat(worker["seen"])
+                < dt.timedelta(seconds=60)
+            ),
+        )
+
+    def approve_preview(self, job_id: str, owner: str) -> bool:
+        with self._connection() as connection:
+            return (
+                connection.execute(
+                    "UPDATE jobs SET kind='invoice_render',title='Invoice generation',"
+                    "status='pending',"
+                    "summary='Approved for generation',current=0,total=0,finished_at='',"
+                    "started_at='',worker_id='' "
+                    "WHERE id=? AND kind='invoice_preview' AND status='completed' AND "
+                    "owner=? AND owner<>''",
+                    (job_id, owner),
+                ).rowcount
+                == 1
+            )
 
 
 def create_job_store(config: AppConfig) -> JobStore:

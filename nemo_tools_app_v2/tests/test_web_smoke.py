@@ -82,23 +82,26 @@ class WebSmokeTests(unittest.TestCase):
                 with self.subTest(path=path):
                     self.assertEqual(client.get(path).status_code, 200)
 
-    def test_home_preserves_legacy_tool_navigation(self) -> None:
+    def test_home_groups_tool_navigation(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
             app = create_app(self._config(Path(folder)))
             app.config.update(TESTING=True)
 
             page = app.test_client().get("/").get_data(as_text=True)
             titles = (
-                "User/Account/Project Batch Import",
-                "Qualification Batch Import",
                 "NEMO Invoice Generator",
+                "Excel Invoice to PDF",
                 "Detailed Financials",
+                "Revenue Analysis",
                 "Usage Cap Analysis",
                 "User PI Report",
-                "Excel Invoice to PDF",
                 "Missed Reservations",
                 "Active Lab Users",
+                "User/Account/Project Batch Import",
+                "Qualification Batch Import",
                 "Replace Account/Project",
+                "Newsletter Sync",
+                "Gold Thickness Tracker",
                 "Jumbotron",
             )
 

@@ -1,0 +1,30 @@
+{% set review=data.review %}
+{% macro money(value) %}{{ '${:,.2f}'.format(value) if value is not none else '—' }}{% endmacro %}
+<div class="metrics">
+  <div>Invoices<strong>{{ review.rows|length }}</strong></div>
+  <div>Invoice total<strong>{{ money(review.total) }}</strong></div>
+  <div>Gold included<strong>{{ money(review.gold) }}</strong></div>
+  <div>Gold audit exceptions<strong>{{ review.gold_exceptions }}</strong></div>
+  <div>PO exceptions<strong>{{ review.exceptions if review.rows[0].status != 'Lookup off' else 'Lookup off' }}</strong></div>
+</div>
+<p>{{ review.gold_status }}</p>
+<h2>Reconciliation</h2>
+<p>Starts with the uploaded or fetched rows. NEMO API extracts already exclude no-charge projects.</p>
+<div class="table-wrap"><table><thead><tr><th>Stage</th><th>Change</th><th>Running total</th></tr></thead><tbody>
+{% for row in review.stages %}<tr><td>{{ row.label }}</td><td>{{ money(row.change) }}</td><td>{{ money(row.total) }}</td></tr>{% endfor %}
+</tbody></table></div>
+{% if review.exceptions %}
+<details open><summary>Purchase orders to review ({{ review.exceptions }})</summary>
+<div class="table-wrap"><table><thead><tr><th>Month</th><th>PI</th><th>Invoice</th><th>Reason</th></tr></thead><tbody>
+{% for row in review.rows if row.exception %}<tr><td>{{ row.period }}</td><td>{{ row.pi }}</td><td>{{ row.number }}</td><td>{{ row.status }}</td></tr>{% endfor %}
+</tbody></table></div></details>
+{% endif %}
+<h2>PI spending</h2>
+<p>Compared with the previous month’s saved NEMO analysis using the same session caps and default fees. Changes of 25% or more are flagged. A dash means no unique email match, missing data or no positive baseline for a percentage.</p>
+<div class="table-wrap"><table><thead><tr><th>Month</th><th>PI</th><th>Invoice</th><th>PO</th><th>Previous</th><th>Current</th><th>Change</th></tr></thead><tbody>
+{% for row in review.rows %}<tr><td>{{ row.period }}</td><td>{{ row.pi }}</td><td>{{ row.number }}</td><td>{{ row.po or row.status }}</td><td>{{ money(row.prior) }}</td><td>{{ money(row.total) }}</td><td>{% if row.flag %}<span class="pill failed">Review</span> {% endif %}{{ '%+.1f%%'|format(row.change) if row.change is not none else '—' }}</td></tr>{% endfor %}
+</tbody></table></div>
+{% if job.kind=='invoice_preview' %}
+<p>Generation uses this saved calculation, including the PO and gold data shown here. Start a new preview to refresh the data.</p>
+<form method="post" action="{{ url_for('jobs.approve',job_id=job.id) }}">{{ csrf() }}<div class="actions"><button>Generate reviewed invoices</button><a href="{{ url_for('invoices.invoice_form') }}">Start over</a></div></form>
+{% endif %}

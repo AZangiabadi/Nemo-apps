@@ -68,7 +68,7 @@ class GoldDepositionTests(unittest.TestCase):
         prepared = prepare_usage_dataframe(source, apply_caps=False)
         result = add_gold_deposition_charges(
             prepared,
-            logged_thickness_by_event={6746: 20.25},
+            logged_thickness_by_event={6746: 20.5},
             source=source,
             usage_events=[
                 {
@@ -80,7 +80,7 @@ class GoldDepositionTests(unittest.TestCase):
                     "tool": 27,
                     "run_data": _run_data(
                         {"deposited_material": "Ti", "deposited_thickness_nm": "50"},
-                        {"deposited_material": "Au", "deposited_thickness_nm": "20.25"},
+                        {"deposited_material": "Au", "deposited_thickness_nm": "999"},
                     ),
                 }
             ],
@@ -97,13 +97,54 @@ class GoldDepositionTests(unittest.TestCase):
         charge = result.loc[result["Type"].eq("gold_deposition")].iloc[0]
         self.assertEqual(charge["Project"], "Project 450")
         self.assertEqual(charge["Application identifier"], "Local")
-        self.assertEqual(charge["Quantity"], 20.25)
+        self.assertEqual(charge["Quantity"], 21)
         self.assertEqual(charge["Rate"], "$1.10/nm")
-        self.assertEqual(charge["Cost"], 22.28)
+        self.assertEqual(charge["Cost"], 23.1)
+        self.assertEqual(charge["Gold Thickness Source"], "Tool log")
         self.assertEqual(charge["Lab"], "Cleanroom")
         self.assertTrue(charge["IsConsumable"])
         self.assertFalse(charge["IsToolUsageCharge"])
         self.assertEqual(charge["Usage Event ID"], 6746)
+
+    def test_user_report_is_not_billed_without_a_reliable_log_match(self) -> None:
+        source = pd.DataFrame(
+            [
+                {
+                    "Type": "tool_usage",
+                    "User": "Ada Lovelace",
+                    "Item": "Angstrom High Vacuum",
+                    "Project": "Project 450",
+                    "Application identifier": "Local",
+                    "Start time": "07/27/2026 @ 07:54 AM",
+                    "End time": "07/27/2026 @ 08:54 AM",
+                    "Rate": "$20/hr",
+                    "Cost": 20.0,
+                    "Quantity": 60.0,
+                }
+            ]
+        )
+        prepared = prepare_usage_dataframe(source, apply_caps=False)
+        result = add_gold_deposition_charges(
+            prepared,
+            logged_thickness_by_event={},
+            source=source,
+            usage_events=[
+                {
+                    "id": 6746,
+                    "start": "2026-07-27T07:54:00-04:00",
+                    "end": "2026-07-27T08:54:00-04:00",
+                    "project": 450,
+                    "tool": 27,
+                    "run_data": _run_data(
+                        {"deposited_material": "Au", "deposited_thickness_nm": "500"}
+                    ),
+                }
+            ],
+            tools_by_id={27: "Angstrom High Vacuum"},
+            projects_by_name={"Project 450": {"id": 450, "application_identifier": "Local"}},
+        )
+
+        self.assertFalse(result["Type"].eq("gold_deposition").any())
 
     def test_unmatched_api_event_is_not_billed(self) -> None:
         source = pd.DataFrame(
@@ -218,7 +259,7 @@ class GoldDepositionTests(unittest.TestCase):
                     {
                         "system": "Angstrom UHV",
                         "start_time": "2026-07-10T12:10:00",
-                        "thickness_nm": 84.0,
+                        "thickness_nm": 84.6,
                         "run_id": "uhv-run-1",
                         "source": "Pocket 1",
                         "source_file": "uhv/C_Dep_20260710.csv",
@@ -285,13 +326,14 @@ class GoldDepositionTests(unittest.TestCase):
             (dt.date(2026, 7, 10), dt.date(2026, 7, 10)),
         )
         self.assertIn("Gold deposition (Au) - Angstrom High Vacuum", values)
+        self.assertIn("Consumables (Au deposition)", values)
         self.assertIn("$1.10/nm", values)
-        self.assertIn(84.0, values)
-        self.assertIn(92.4, values)
+        self.assertIn(85, values)
+        self.assertIn(93.5, values)
         self.assertEqual(project_summary["Cleanroom"], 170.64)
-        self.assertEqual(project_summary["Consumable"], 92.4)
-        self.assertEqual(project_summary["Project Total"], 413.04)
-        self.assertEqual(audit_values, {84.0, 85.0, "uhv-run-1"})
+        self.assertEqual(project_summary["Consumable"], 93.5)
+        self.assertEqual(project_summary["Project Total"], 414.14)
+        self.assertEqual(audit_values, {84.6, 85.0, "uhv-run-1"})
 
 
 if __name__ == "__main__":

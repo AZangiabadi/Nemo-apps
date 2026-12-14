@@ -1,5 +1,65 @@
 # Refactored NEMO Tools Hub
 
+## Reviewing work
+
+Open **Jobs** to see recent runs from the current browser session. The list
+starts with jobs submitted after this upgrade. Signing out or losing the session
+clears access through the list. Existing job URLs still use the app's usual
+access controls. Keep download and job links private. Open a run for its files,
+results and expandable log. Invoice runs also show the source and settings.
+
+The Jobs page shows app-wide queue counts, pending cleanup and the most recent
+worker signal. Refresh for an updated reading. Workers report every 15 seconds
+during normal operation. After 60 seconds without a signal the page warns that
+the worker may be offline. Integration indicators report configuration only.
+They make no remote requests. The public health endpoint remains unchanged.
+
+User and qualification imports default to a dry run. Review proposed changes,
+repeated rows and issues, correct the spreadsheet if necessary, then submit the
+reviewed file again with Dry run cleared to write records. The live run reads
+records again and may see changes made since the dry run.
+
+### Invoice review
+
+**Preview invoices** runs the billing calculation and saves a private compressed
+JSON snapshot under the job directory. The review shows the running charge
+total from the input through exclusions, adjustments, caps, gold and fees.
+Purchase order exceptions appear when lookup is enabled. The PI table uses
+a unique email match from the previous month's saved NEMO revenue analysis
+with the same session cap setting. That analysis uses default fees. Changes
+of at least 25% in either direction are flagged when the baseline is positive.
+
+**Generate reviewed invoices** accepts a completed preview once in the same
+browser session. The worker renders its saved figures, invoice numbers, PO
+assignments and audit data without repeating external lookups. To pick up
+changes to the source, settings or purchase orders, run a fresh preview.
+**Generate directly** still creates files in one step.
+
+### Revenue comparisons
+
+The yearly view and its CSV show consecutive-month and same-month prior-year
+percentage changes. January compares against the previous December. Annual
+comparisons use only closed calendar months with results in both years. Lab
+comparisons require both breakdowns. Missing or nonpositive baselines have no
+percentage change. Recorded zero revenue remains distinct from missing data.
+
+### Upgrade and recovery
+
+Back up the database and job directories before upgrading. Restart the web app
+and worker on the same version together after active jobs finish. Startup
+updates the SQLite schema automatically, clears payloads, errors and logs of
+previously expired jobs, and queues any remaining expired directories for
+cleanup. New expirations follow the same policy. Failed directory deletions
+are logged and retried at the next cleanup. Saved revenue analyses remain
+independent of job expiration.
+
+Each claim has a unique identifier. An older worker cannot publish results
+after reassignment. Interrupted read-only work can be requeued. Interrupted
+live imports, account replacements and newsletter additions are marked failed
+for manual review because some remote writes may have succeeded. Verify remote
+records before resubmitting. A job with unreadable credentials fails separately
+so the worker can continue processing the queue.
+
 ## Revenue Analysis
 
 The Yearly revenue tab (`/tools/revenue/yearly`) stacks Cleanroom, SMCL, and
@@ -123,6 +183,26 @@ remains available as an alternative. API jobs provide `billing_source.csv`
 alongside the invoice files for reviewing the fetched quantities, rates, and
 costs. The existing invoice caps, access fees, and appearance settings apply
 to either input source.
+
+### Private Google Sheet purchase-order lookup
+
+To enable PO lookup for invoice jobs, add `compose.po.yaml` after your existing
+Compose files. Set `NEMO_PO_SPREADSHEET_ID`, `NEMO_PO_SHEET_TAB`, and
+`NEMO_PO_HOST_KEY_FILE` in the local Compose environment. The latter must be
+an absolute path to a private, owner-readable service account JSON file outside
+the repository. Grant the service account Viewer access to the spreadsheet
+without publishing it. The override mounts the key read-only in the worker
+only; no Google credentials are needed in the web service.
+
+Use the columns `Institution Name`, `PI Name`, `PO No.`, `Valid (Yes/No)`,
+`Starts`, and `Ends` in A:F. Keep PO numbers as text to preserve leading
+zeros. An exact normalized PI name and one applicable PO are required, and
+only single-project External Academic invoices get a PO. NEMO may not supply
+the institution, so the lookup does not infer it from an email domain. Optional
+dates must cover the whole billing month and use YYYY-MM-DD or M/D/YYYY.
+Ambiguous or partial-period matches are omitted and counted in the job log.
+If Google cannot be reached or the sheet headers change, the configured job
+fails rather than silently issuing invoices without the PO lookup.
 
 Detailed Financials, Usage Cap Analysis, User PI Report, and Missed Reservations
 also default to a selected month from the billing API, with CSV upload retained.

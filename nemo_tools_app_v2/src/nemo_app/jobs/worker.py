@@ -1,9 +1,12 @@
 from __future__ import annotations
 
 import argparse
+import logging
 import os
 import signal
 import socket
+import sqlite3
+import threading
 import time
 import traceback
 
@@ -11,7 +14,17 @@ from nemo_app.config import AppConfig
 
 from .cleanup import cleanup
 from .handlers import run_job
-from .store import create_job_store
+from .store import LostClaim, create_job_store
+
+
+def _keep_alive(store, job, done):
+    while not done.wait(15):
+        try:
+            store.heartbeat(job)
+        except LostClaim:
+            return
+        except sqlite3.Error:
+            logging.exception("Worker heartbeat failed")
 
 
 def work(*, once: bool = False, poll_seconds: float = 1.0) -> int:
@@ -22,6 +35,7 @@ def work(*, once: bool = False, poll_seconds: float = 1.0) -> int:
     stopping = False
     next_recovery = 0.0
     next_cleanup = 0.0
+    next_ping = 0.0
 
     def stop(_signum, _frame) -> None:
         nonlocal stopping
@@ -32,6 +46,9 @@ def work(*, once: bool = False, poll_seconds: float = 1.0) -> int:
     processed = 0
     while not stopping:
         monotonic_now = time.monotonic()
+        if monotonic_now >= next_ping:
+            store.heartbeat()
+            next_ping = monotonic_now + 15
         if monotonic_now >= next_recovery:
             store.recover_stale_jobs(config.job_stale_seconds)
             next_recovery = monotonic_now + 60
@@ -44,14 +61,26 @@ def work(*, once: bool = False, poll_seconds: float = 1.0) -> int:
                 break
             time.sleep(poll_seconds)
             continue
+        done = threading.Event()
+        thread = threading.Thread(target=_keep_alive, args=(store, job, done), daemon=True)
+        thread.start()
         try:
-            run_job(config, store, job)
-        except Exception as exc:
-            store.fail(
-                job.id,
-                error=f"{type(exc).__name__}: {exc}",
-                log_message=traceback.format_exc(),
-            )
+            try:
+                run_job(config, store, job)
+            except LostClaim:
+                raise
+            except Exception as exc:
+                store.fail(
+                    job.id,
+                    worker_id=job.worker_id,
+                    error=f"{type(exc).__name__}: {exc}",
+                    log_message=traceback.format_exc(),
+                )
+        except LostClaim:
+            logging.warning("Discarded stale result for %s", job.id)
+        finally:
+            done.set()
+            thread.join()
         processed += 1
         if once:
             break

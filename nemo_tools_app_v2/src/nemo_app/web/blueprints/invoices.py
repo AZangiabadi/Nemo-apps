@@ -131,9 +131,11 @@ def invoice_submit():
             return _render_invoice_form(status=400)
         upload_specs.append((logo_upload, {".png", ".jpg", ".jpeg"}))
         logo_input = f"input_{len(upload_specs)}{logo_suffix}"
+    preview = request.form.get("action") == "preview"
     job_id = enqueue_upload_job(
-        "invoice",
-        title="Invoice generation",
+        "invoice_preview" if preview else "invoice",
+        title=("Invoice preview" if preview else "Invoice generation")
+        + (f" · {billing_month}" if source == "api" else " · CSV"),
         upload_specs=upload_specs,
         payload={
             "input": "input_1.csv",

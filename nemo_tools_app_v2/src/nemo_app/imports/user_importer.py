@@ -99,6 +99,7 @@ class ImportResult:
     pi_count: int
     dry_run: bool
     actions: tuple[str, ...]
+    changes: tuple[dict, ...] = ()
 
 
 def _spreadsheet_values(path: Path) -> list[list[object]]:
@@ -392,6 +393,47 @@ def run_import(
                 generated_by_email[row.email] = generated
             row.uni = generated
 
+    changes = []
+    seen = set()
+    seen_users = set()
+    seen_accounts = set()
+    for row in rows:
+        user = _existing_user(row, records)
+        identity = row.email or row.uni.lower()
+        key = row.project_number.lower()
+        pair = (identity, key, row.is_pi)
+        project = records.projects.get(key)
+        account = records.accounts.get(key)
+        status = "New user"
+        if pair in seen:
+            status = "Duplicate row"
+        elif user:
+            linked = project and project["id"] in _ids(user.get("projects"))
+            if row.is_pi:
+                linked = (
+                    linked
+                    and project["id"] in _ids(user.get("managed_projects"))
+                    and account
+                    and account["id"] in _ids(user.get("managed_accounts"))
+                )
+            status = "Unchanged" if linked else "Update relationships"
+        elif identity in seen_users:
+            status = "Additional relationship"
+        changes.append(
+            dict(
+                row=row.number,
+                user=identity,
+                role="PI" if row.is_pi else "Member",
+                project=row.project_number,
+                account="Existing" if account else ("In batch" if key in seen_accounts else "New"),
+                project_status="Existing" if project else "New",
+                action=status,
+            )
+        )
+        seen.add(pair)
+        seen_users.add(identity)
+        seen_accounts.add(key)
+
     account_ids: dict[str, int] = {}
     for row in rows:
         key = row.project_number.lower()
@@ -480,4 +522,5 @@ def run_import(
         sum(row.is_pi for row in rows),
         client.dry_run,
         tuple(client.actions),
+        tuple(changes),
     )

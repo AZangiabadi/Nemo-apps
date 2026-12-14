@@ -30,7 +30,12 @@ class JobStoreTests(unittest.TestCase):
             self.assertEqual(claimed.id, job_id)
             self.assertEqual(claimed.secrets["api_token"], "very-secret-token")
 
-            store.complete(job_id, summary="Done", result={"files": ["one.xlsx"]})
+            store.complete(
+                job_id,
+                worker_id=store.get(job_id).worker_id,
+                summary="Done",
+                result={"files": ["one.xlsx"]},
+            )
             reopened = JobStore(root / "jobs.sqlite3", cipher=cipher)
             completed = reopened.get(job_id)
             self.assertIsNotNone(completed)
@@ -49,6 +54,7 @@ class JobStoreTests(unittest.TestCase):
             store.claim_next("worker")
             store.complete(
                 job_id,
+                worker_id=store.get(job_id).worker_id,
                 summary="Done",
                 result={
                     "files": [],

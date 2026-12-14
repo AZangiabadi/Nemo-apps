@@ -11,9 +11,9 @@ from nemo_app.nemo.billing import billing_month_dates
 from ..common import (
     checkbox,
     config,
+    enqueue_job,
     enqueue_upload_job,
     job_redirect,
-    job_store,
     read_only_api_secrets,
 )
 
@@ -149,7 +149,7 @@ def active_users_submit():
         flash("Enter your NEMO API token.", "error")
         return render_template("active_users_form.html"), 400
     job_id = str(uuid.uuid4())
-    job_store().enqueue(
+    enqueue_job(
         "active_users",
         title="Active lab users report",
         payload={},

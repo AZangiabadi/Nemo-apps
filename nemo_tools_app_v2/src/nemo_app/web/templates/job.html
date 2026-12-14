@@ -1,63 +1,73 @@
 {% extends "base.html" %}
+{% from "_form_helpers.html" import csrf %}
 {% block title %}{{ job.title }}{% endblock %}
+{% macro label(key) %}{{ key|replace('_',' ')|capitalize }}{% endmacro %}
+{% macro show(value) %}
+  {% if value is mapping %}<dl class="metrics">{% for key,item in value.items() %}<div><dt>{{ label(key) }}</dt><dd>{{ show(item) }}</dd></div>{% endfor %}</dl>
+  {% elif value is sequence and value is not string %}
+    {% if value and value[0] is mapping %}
+      <div class="table-wrap"><table><thead><tr>{% for key in value[0] %}<th>{{ label(key) }}</th>{% endfor %}</tr></thead>
+      <tbody>{% for row in value %}<tr>{% for key in value[0] %}<td>{% if key=='action' and row.get(key) in ['Duplicate row','Missing user','Invalid tool'] %}<span class="pill failed">{{ row[key] }}</span>{% else %}{{ show(row.get(key)) }}{% endif %}</td>{% endfor %}</tr>{% endfor %}</tbody></table></div>
+    {% elif value %}<ul>{% for item in value %}<li>{{ show(item) }}</li>{% endfor %}</ul>{% else %}None{% endif %}
+  {% elif value is boolean %}{{ 'Yes' if value else 'No' }}
+  {% elif value is none %}—{% else %}{{ value }}{% endif %}
+{% endmacro %}
 {% block content %}
-<section class="panel accented" style="--accent:#1d4ed8">
-  <h1 id="title">{{ job.title }}</h1>
-  <div class="state-row"><span id="state" class="pill {{ job.status }}">{{ job.status|title }}</span></div>
-  <p id="summary">{{ job.summary or 'Waiting for a worker…' }}</p>
-  <div class="progress"><div id="bar"></div></div>
-  <pre id="logs">Loading job log…</pre>
-  <div id="downloads" class="actions"></div>
-  <div id="result"></div>
-  {% if job.kind == 'newsletter_compare' %}
-    <p><a class="button" href="{{ url_for('newsletter.review', job_id=job.id) }}" id="newsletter-review" hidden>Review newsletter comparison</a></p>
+<header class="workspace-heading"><h1>{{ job.title }}</h1><a href="{{ url_for('jobs.history') }}">Recent jobs</a></header>
+<section class="panel accented">
+  {% if job.kind.startswith('invoice') and job.payload.source %}
+  <p>{{ job.payload.source|upper }} · {{ job.payload.billing_month or (job.payload.stored_uploads[0][1] if job.payload.stored_uploads else 'Uploaded file') }} · Queued {{ job.created_at[:16]|replace('T',' ') }} UTC</p>
   {% endif %}
+  <span id="state" class="pill {{ job.status }}">{{ job.status|title }}</span>
+  <p id="summary" role="status">{{ job.summary if job.status=='failed' and job.kind in ['user_import','qualification_import'] else (job.error or job.summary or 'Waiting for a worker…') }}</p>
+  {% if job.status=='failed' and job.kind in ['user_import','qualification_import'] %}
+  <div class="table-wrap"><table><thead><tr><th>Import issues</th></tr></thead><tbody>
+  {% for issue in job.error.splitlines() %}<tr><td>{{ issue }}</td></tr>{% endfor %}
+  </tbody></table></div>
+  {% endif %}
+  {% if not job.finished %}
+  <div class="progress"><div id="bar"></div></div>
+  {% elif job.status == 'completed' %}
+    {% set data = job.result.get('data', {}) %}
+    {% if job.kind == 'revenue' %}<a class="button" href="{{ url_for('revenue.page',month=job.payload.billing_month,caps=1 if job.payload.apply_hourly_caps else 0) }}">Open monthly analysis</a>
+    {% else %}
+      {% if job.result.files %}<div class="actions">{% for file in job.result.files %}<a class="button" href="{{ url_for('jobs.download',job_id=job.id,file_index=loop.index0) }}">{{ file.split('/')[-1] }}</a>{% endfor %}</div>{% endif %}
+      {% if data.dry_run and job.kind in ['user_import','qualification_import'] %}
+      <p>Dry run only. No records were written. Check the rows below before submitting the same spreadsheet with Dry run cleared.</p>
+      <a href="{{ url_for('administration.import_form' if job.kind=='user_import' else 'administration.qualification_import_form') }}">Return to import</a>
+      {% endif %}
+      {% if data.get('review') is mapping %}{% include "_invoice_review.html" %}{% endif %}
+      <dl class="metrics">{% for key,value in data.items() if value is string or (value is not mapping and value is not sequence) %}<div><dt>{{ label(key) }}</dt><dd>{{ show(value) }}</dd></div>{% endfor %}</dl>
+      {% for key,value in data.items() if key != 'review' and value is sequence and value is not string and value %}
+      <details {{ 'open' if key in ['changes','issues','outcomes'] }}><summary>{{ label(key) }} ({{ value|length }})</summary>{{ show(value) }}</details>
+      {% endfor %}
+    {% endif %}
+  {% endif %}
+  {% if job.kind.startswith('invoice') and job.payload.options %}<details><summary>Run settings</summary>{{ show(job.payload.options) }}{{ show(job.payload.get('customization',{})) }}</details>{% endif %}
+  {% if job.status != 'expired' %}<details {{ 'open' if job.status == 'failed' }}><summary>Technical log</summary><pre id="logs">{{ logs|join('\n') }}</pre></details>{% endif %}
 </section>
 {% endblock %}
 {% block scripts %}
+{% if not job.finished %}
 <script>
-const statusUrl = {{ url_for('jobs.status', job_id=job.id)|tojson }};
-const stateEl = document.getElementById('state');
-const summaryEl = document.getElementById('summary');
-const logsEl = document.getElementById('logs');
-const barEl = document.getElementById('bar');
-const downloadsEl = document.getElementById('downloads');
-const resultEl = document.getElementById('result');
-
-function renderData(data) {
-  if (!data || Object.keys(data).length === 0) return;
-  const pre = document.createElement('pre');
-  pre.textContent = JSON.stringify(data, null, 2);
-  resultEl.replaceChildren(pre);
-}
-
+const reviewUrl = {{ (url_for('newsletter.review',job_id=job.id) if job.kind=='newsletter_compare' else none)|tojson }};
 async function poll() {
+  const summary = document.getElementById('summary');
   try {
-    const response = await fetch(statusUrl, {cache: 'no-store'});
-    if (!response.ok) throw new Error('Job status unavailable');
+    const response = await fetch({{ url_for('jobs.status',job_id=job.id)|tojson }}, {cache:'no-store'});
+    if (response.redirected || response.status === 404) return location.reload();
+    if (!response.ok) throw new Error();
     const data = await response.json();
-    stateEl.textContent = data.status.charAt(0).toUpperCase() + data.status.slice(1);
-    stateEl.className = `pill ${data.status}`;
-    summaryEl.textContent = data.error || data.summary || '';
-    logsEl.textContent = data.logs.join('\n');
-    const percent = data.total ? Math.min(100, Math.round(data.current / data.total * 100)) : 0;
-    barEl.style.width = `${percent}%`;
-    downloadsEl.replaceChildren(...data.files.map(file => {
-      const link = document.createElement('a');
-      link.className = 'button'; link.href = file.url; link.textContent = file.label;
-      return link;
-    }));
-    if (data.finished) {
-      renderData(data.data);
-      const review = document.getElementById('newsletter-review');
-      if (review && data.status === 'completed') review.hidden = false;
-      return;
-    }
-  } catch (error) {
-    summaryEl.textContent = `${error.message}; retrying…`;
-  }
-  window.setTimeout(poll, 1200);
+    if (reviewUrl && data.status === 'completed') return window.location.replace(reviewUrl);
+    if (data.finished) return location.reload();
+    document.getElementById('state').textContent = data.status;
+    summary.textContent = data.summary || 'Waiting for a worker…';
+    document.getElementById('logs').textContent = data.logs.join('\n');
+    document.getElementById('bar').style.width = (data.total ? Math.min(99,100*data.current/data.total) : 0)+'%';
+  } catch { summary.textContent = 'Unable to refresh status. Retrying…'; }
+  setTimeout(poll,1500);
 }
 poll();
 </script>
+{% endif %}
 {% endblock %}

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import os
 from collections.abc import Callable
 from dataclasses import asdict
 from pathlib import Path
@@ -14,11 +15,15 @@ from nemo_app.imports.qualification_importer import run_qualification_import
 from nemo_app.imports.user_importer import run_import
 from nemo_app.invoices.customization import InvoiceCustomization
 from nemo_app.invoices.excel_parser import convert_excel_to_pdf
+from nemo_app.invoices.purchase_orders import fetch_po_rows
+from nemo_app.invoices.review import invoice_review, load_preview, save_preview
 from nemo_app.invoices.service import (
     InvoiceOptions,
     NoInvoiceableRows,
+    assign_orders,
     calculate_invoices,
-    generate_invoices,
+    calculation_progress,
+    render_invoices,
 )
 from nemo_app.mailchimp import MailchimpClient
 from nemo_app.nemo.billing import fetch_billing_dataframe
@@ -54,7 +59,11 @@ class JobContext:
         self.job = job
         self.job_dir = config.jobs_dir / job.id
         self.output_dir = self.job_dir / "output"
-        self.output_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            self.output_dir.mkdir(parents=True)
+        except FileExistsError:
+            self.output_dir = self.job_dir / ("retry-" + job.worker_id.split("/")[-1])
+            self.output_dir.mkdir(parents=True, exist_ok=True)
 
     def input(self, name: str) -> Path:
         path = (self.job_dir / "input" / name).resolve()
@@ -63,10 +72,10 @@ class JobContext:
         return path
 
     def log(self, message: str) -> None:
-        self.store.append_log(self.job.id, message)
+        self.store.append_log(self.job.id, message, worker_id=self.job.worker_id)
 
     def progress(self, current: int, total: int, message: str) -> None:
-        self.store.progress(self.job.id, current, total, message)
+        self.store.progress(self.job.id, current, total, message, worker_id=self.job.worker_id)
 
     def client(self, *, dry_run: bool = False) -> NemoClient:
         token = self.job.secrets.get("api_token", "")
@@ -102,6 +111,43 @@ def _invoice(context: JobContext) -> tuple[str, dict[str, Any]]:
         if logo_input
         else _asset(context.config, "Columbia_logo.png")
     )
+    if context.job.kind == "invoice_render":
+        snapshot = context.job_dir / context.job.result["snapshot"]
+        calculation = load_preview(snapshot)
+        review = context.job.result["data"]["review"]
+        api_source = snapshot.parent / "billing_source.csv"
+    else:
+        calculation = _calculate_invoice(context, options, customization)
+        review = invoice_review(
+            calculation, context.store.revenue_snapshot, options.apply_hourly_caps
+        )
+        api_source = context.output_dir / "billing_source.csv"
+        if context.job.kind == "invoice_preview":
+            snapshot = context.output_dir / "preview.json.gz"
+            save_preview(snapshot, calculation)
+            return "Ready for review", {
+                "snapshot": str(snapshot.relative_to(context.job_dir)),
+                "files": [],
+                "data": {"review": review},
+            }
+    result = render_invoices(
+        calculation,
+        context.output_dir,
+        options=options,
+        logo_path=logo_path,
+        progress=context.progress,
+        customization=customization,
+    )
+    result_files = list(result.files)
+    if context.job.payload.get("source") == "api":
+        result_files.append(api_source)
+    return (
+        f"Created {result.invoice_count} invoice(s)",
+        context.files_result(result_files, review=review, **_result_data(result)),
+    )
+
+
+def _calculate_invoice(context, options, customization):
     gold_log_client = (
         AngstromLogClient(context.config.angstrom_log_app_url)
         if context.config.angstrom_log_app_url
@@ -117,24 +163,24 @@ def _invoice(context: JobContext) -> tuple[str, dict[str, Any]]:
         source.to_csv(context.output_dir / "billing_source.csv", index=False)
     else:
         source = context.input(context.job.payload["input"])
-    result = generate_invoices(
+    spreadsheet = os.environ.get("NEMO_PO_SPREADSHEET_ID", "").strip()
+    po_rows = None
+    if spreadsheet:
+        key_path = os.environ.get("NEMO_PO_CREDENTIALS_FILE", "").strip()
+        tab = os.environ.get("NEMO_PO_SHEET_TAB", "").strip()
+        if not key_path or not tab:
+            raise ValueError("The PO spreadsheet integration requires a credentials file and tab.")
+        po_rows = fetch_po_rows(Path(key_path), spreadsheet, tab)
+    calculation = calculate_invoices(
         source,
-        context.output_dir,
         metadata=context.metadata(),
         options=options,
-        logo_path=logo_path,
-        progress=context.progress,
+        progress=calculation_progress(context.progress),
         timezone=context.config.timezone,
         gold_log_client=gold_log_client,
         customization=customization,
     )
-    result_files = list(result.files)
-    if context.job.payload.get("source") == "api":
-        result_files.append(context.output_dir / "billing_source.csv")
-    return (
-        f"Created {result.invoice_count} invoice(s)",
-        context.files_result(result_files, **_result_data(result)),
-    )
+    return assign_orders(calculation, po_rows, context.log)
 
 
 def _revenue(context: JobContext) -> tuple[str, dict[str, Any]]:
@@ -184,7 +230,7 @@ def _user_import(context: JobContext) -> tuple[str, dict[str, Any]]:
     )
     return (
         "Dry run complete" if dry_run else "Import complete",
-        {"files": [], "data": _result_data(result, omit=())},
+        {"files": [], "data": _result_data(result, omit=("actions",))},
     )
 
 
@@ -375,6 +421,8 @@ HANDLERS: dict[str, Callable[[JobContext], tuple[str, dict[str, Any]]]] = {
     "newsletter_compare": _newsletter_compare,
     "newsletter_add": _newsletter_add,
     "invoice": _invoice,
+    "invoice_preview": _invoice,
+    "invoice_render": _invoice,
     "user_import": _user_import,
     "qualification_import": _qualification_import,
     "excel_pdf": _excel_pdf,
@@ -399,4 +447,4 @@ def run_job(config: AppConfig, store: JobStore, job: Job) -> None:
         path = (context.job_dir / relative).resolve()
         if not path.is_relative_to(context.job_dir.resolve()) or not path.is_file():
             raise FileNotFoundError(f"Expected output {relative!r} was not created")
-    store.complete(job.id, summary=summary, result=result)
+    store.complete(job.id, worker_id=job.worker_id, summary=summary, result=result)

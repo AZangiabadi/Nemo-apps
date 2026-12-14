@@ -82,3 +82,42 @@ def yearly_revenue(
         "estimated_months": estimated_count,
         "missing_months": sum(row["status"] == "not_saved" for row in months),
     }
+
+
+def _change(current, previous):
+    if current is None or previous is None or cents(previous) <= 0:
+        return None
+    return round(100 * (cents(current) - cents(previous)) / cents(previous), 1)
+
+
+def add_comparisons(report: dict, prior: dict | None, today: dt.date) -> None:
+    """Only include closed months present on both sides in annual comparisons."""
+    keys = ("Total revenue", *LABS)
+    pairs = {key: [] for key in keys}
+    previous = prior["months"][-1]["total"] if prior else None
+    for index, row in enumerate(report["months"]):
+        old = prior["months"][index] if prior else None
+        row["prior_total"] = old["total"] if old else None
+        row["monthly_change"] = _change(row["total"], previous)
+        row["annual_change"] = _change(row["total"], row["prior_total"])
+        previous = row["total"]
+        if not old or row["period"] >= today.strftime("%Y-%m"):
+            continue
+        if row["total"] is not None and old["total"] is not None:
+            pairs["Total revenue"].append((row["total"], old["total"]))
+        if row["labs"] and old["labs"]:
+            for lab in LABS:
+                pairs[lab].append((row["labs"][lab], old["labs"][lab]))
+    report["comparisons"] = []
+    for label, values in pairs.items():
+        current = sum(cents(a) for a, b in values) / 100 if values else None
+        baseline = sum(cents(b) for a, b in values) / 100 if values else None
+        report["comparisons"].append(
+            dict(
+                label=label,
+                months=len(values),
+                current=current,
+                prior=baseline,
+                change=_change(current, baseline),
+            )
+        )

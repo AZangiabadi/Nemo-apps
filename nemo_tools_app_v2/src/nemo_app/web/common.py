@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import shutil
 import uuid
 from pathlib import Path
@@ -17,6 +18,16 @@ def config():
 
 def job_store() -> JobStore:
     return current_app.extensions["job_store"]
+
+
+def history_owner() -> str:
+    from .security import csrf_token
+
+    return hashlib.sha256(csrf_token().encode()).hexdigest()
+
+
+def enqueue_job(kind: str, **kwargs):
+    return job_store().enqueue(kind, owner=history_owner(), **kwargs)
 
 
 def read_only_api_secrets() -> dict[str, str] | None:
@@ -59,7 +70,7 @@ def enqueue_upload_job(
             for index, (upload, suffixes) in enumerate(upload_specs, 1)
         ]
         payload = {**payload, "stored_uploads": stored}
-        job_store().enqueue(
+        enqueue_job(
             kind,
             payload=payload,
             secrets=secrets,

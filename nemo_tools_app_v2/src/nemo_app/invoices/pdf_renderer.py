@@ -14,6 +14,7 @@ from reportlab.platypus import Image, Paragraph, SimpleDocTemplate, Spacer, Tabl
 from nemo_app.billing.invoice_model import InvoiceDocument
 from nemo_app.billing.text import month_label
 
+from .charge_types import charge_type_label
 from .customization import DEFAULT_INVOICE_CUSTOMIZATION, InvoiceCustomization
 
 CHECK_PAYMENT_APPLICATIONS = frozenset({"industry", "external academic"})
@@ -56,9 +57,13 @@ def _invoice_detail_lines(
         "email": f"Email: {document.pi_email or 'N/A'}",
         "billing_month": f"Billing Month: {month_label(document.period)}",
         "invoice_number": f"Invoice #: {document.invoice_number}",
-        "generated": f"Generated: {document.generated_at.strftime('%Y-%m-%d %H:%M')} ET",
     }
-    return tuple(values[field] for field in settings.billing_fields)
+    fields = [field for field in settings.billing_fields if field != "generated"]
+    lines = [values[field] for field in fields]
+    if document.purchase_order:
+        position = fields.index("invoice_number") + 1 if "invoice_number" in fields else len(lines)
+        lines.insert(position, f"PO Number: {document.purchase_order}")
+    return tuple(lines)
 
 
 def _invoice_details_markup(
@@ -94,9 +99,11 @@ def _uses_check_payment(document: InvoiceDocument) -> bool:
     )
 
 
-def _footer(canvas, document, *, font_name: str) -> None:
+def _footer(canvas, document, *, font_name: str, generated_note: str = "") -> None:
     canvas.saveState()
     canvas.setFont(font_name, 8)
+    if generated_note:
+        canvas.drawString(document.leftMargin, 0.35 * inch, generated_note)
     canvas.drawRightString(
         document.pagesize[0] - document.rightMargin,
         0.35 * inch,
@@ -196,7 +203,7 @@ def _detail_value(column: str, line) -> object:
         "date": start.strftime("%Y-%m-%d %H:%M") if hasattr(start, "strftime") else "",
         "user": line.get("User", ""),
         "description": line.get("Item_norm", ""),
-        "type": line.get("Type", ""),
+        "type": charge_type_label(line.get("Type", "")),
         "project": line.get("Project", ""),
         "quantity": line.get("Quantity", ""),
         "rate": line.get("Rate", ""),
@@ -308,13 +315,12 @@ def render_invoice_pdf(
     ]
 
     lab_labels = dict(settings.lab_sections)
-    configured_labs = [lab for lab, _ in settings.lab_sections if lab in document.lab_totals]
-    remaining_labs = sorted(set(document.lab_totals) - set(configured_labs))
+    lab_totals = document.summary_lab_totals
+    configured_labs = [lab for lab, _ in settings.lab_sections if lab in lab_totals]
+    remaining_labs = sorted(set(lab_totals) - set(configured_labs))
     summary_labs = [*configured_labs, *remaining_labs]
     summary = [["Lab", "Total Cost"]]
-    summary.extend(
-        [lab_labels.get(lab, lab), money(document.lab_totals[lab])] for lab in summary_labs
-    )
+    summary.extend([lab_labels.get(lab, lab), money(lab_totals[lab])] for lab in summary_labs)
     if settings.include_access_fee:
         summary.append(["Access fee", money(document.access_fee)])
     summary.append(["TOTAL", money(document.invoice_total)])
@@ -350,30 +356,43 @@ def render_invoice_pdf(
         ]
         for lab, display_name in settings.lab_sections:
             lines = document.lines_for_lab(lab)
-            if lines.empty:
+            gold = document.gold_deposition_subtotal if lab == "Consumable" else None
+            if lines.empty and gold is None:
                 continue
             story.append(paragraph(display_name, heading))
-            headers = [DETAIL_COLUMN_SPECS[column][0] for column in detail_columns]
-            rows: list[list[object]] = [[paragraph(name, small_bold) for name in headers]]
-            for _, line in lines.iterrows():
-                rows.append([paragraph(_detail_value(column, line)) for column in detail_columns])
-            story.append(
-                Table(
-                    rows,
-                    colWidths=[
-                        pdf.width * weight / detail_total_weight for weight in detail_weights
-                    ],
-                    repeatRows=1,
-                    style=TableStyle(
-                        [
-                            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor(detail_color)),
-                            ("GRID", (0, 0), (-1, -1), 0.25, colors.black),
-                            ("VALIGN", (0, 0), (-1, -1), "TOP"),
-                            *numeric_alignments,
-                        ]
-                    ),
+            if not lines.empty:
+                headers = [DETAIL_COLUMN_SPECS[column][0] for column in detail_columns]
+                rows: list[list[object]] = [[paragraph(name, small_bold) for name in headers]]
+                for _, line in lines.iterrows():
+                    rows.append(
+                        [paragraph(_detail_value(column, line)) for column in detail_columns]
+                    )
+                story.append(
+                    Table(
+                        rows,
+                        colWidths=[
+                            pdf.width * weight / detail_total_weight for weight in detail_weights
+                        ],
+                        repeatRows=1,
+                        style=TableStyle(
+                            [
+                                ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor(detail_color)),
+                                ("GRID", (0, 0), (-1, -1), 0.25, colors.black),
+                                ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                                *numeric_alignments,
+                            ]
+                        ),
+                    )
                 )
-            )
+            if gold is not None:
+                thickness, cost = gold
+                story.append(Spacer(1, 4))
+                story.append(
+                    paragraph(
+                        f"Gold deposition subtotal ({thickness:g} nm billed): {money(cost)}",
+                        small_bold,
+                    )
+                )
 
     story.append(
         paragraph(
@@ -446,5 +465,9 @@ def render_invoice_pdf(
         )
     )
     footer = partial(_footer, font_name=regular_font)
-    pdf.build(story, onFirstPage=footer, onLaterPages=footer)
+    first_page_footer = footer
+    if "generated" in settings.billing_fields:
+        generated = document.generated_at.strftime("%Y-%m-%d %H:%M")
+        first_page_footer = partial(footer, generated_note=f"Generated: {generated} ET")
+    pdf.build(story, onFirstPage=first_page_footer, onLaterPages=footer)
     return output_path

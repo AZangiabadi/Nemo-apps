@@ -127,7 +127,9 @@ def add_gold_deposition_charges(
     An API event must match an uploaded tool-usage or staff-charge row by tool, activating
     project, and start minute. This prevents a partial CSV export from billing
     unrelated Angstrom sessions returned by the API query.
-    Reliable matched tool-log thickness takes priority over user-entered Au thickness.
+    Only matched tool-log thickness is billable. User-entered Au thickness is
+    retained for the audit comparison but is never used to calculate an invoice charge.
+    The logged thickness is rounded half-up to a whole nanometer before billing.
     """
     if prepared.empty or not usage_events:
         return prepared.copy()
@@ -146,11 +148,14 @@ def add_gold_deposition_charges(
         project = project_by_id.get(event.get("project"))
         start = parse_iso_datetime(event.get("start"))
         logged_thickness = logged_thickness_by_event.get(event_id)
-        thickness = (
-            Decimal(str(logged_thickness))
-            if logged_thickness is not None
-            else gold_thickness_nm(event.get("run_data"))
-        )
+        if logged_thickness is None:
+            continue
+        try:
+            thickness = Decimal(str(logged_thickness)).quantize(
+                Decimal("1"), rounding=ROUND_HALF_UP
+            )
+        except (InvalidOperation, ValueError):
+            continue
         if tool_key not in ANGSTROM_TOOL_KEYS or not project or not start or thickness <= 0:
             continue
         project_name, application = project
@@ -177,7 +182,7 @@ def add_gold_deposition_charges(
                 "End_dt": parse_iso_datetime(event.get("end")),
                 "Rate": GOLD_RATE_LABEL,
                 "Cost": float(cost),
-                "Quantity": float(thickness),
+                "Quantity": int(thickness),
                 "IsConsumable": True,
                 "IsMissedReservation": False,
                 "IsStaffCharge": False,
@@ -186,9 +191,7 @@ def add_gold_deposition_charges(
                 "Period": start.strftime("%Y-%m"),
                 "Subsidy": 0.0,
                 "Usage Event ID": event_id,
-                "Gold Thickness Source": (
-                    "Tool log" if logged_thickness is not None else "User input fallback"
-                ),
+                "Gold Thickness Source": "Tool log",
             }
         )
         row["Billable User Key"] = billable_user_key(pd.Series(row))

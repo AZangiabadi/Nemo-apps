@@ -18,6 +18,8 @@
   const text = (id, value) => { document.getElementById(id).textContent = value; };
   const amount = value => value === null ? 'Not available' : money.format(value);
 
+  const percent = value => value === null ? '—' : (value > 0 ? '+' : '') + value.toFixed(1) + '%';
+
   function navigation() {
     year.disabled = busy;
     caps.disabled = busy;
@@ -78,6 +80,17 @@
         }
       }
     });
+    text('prior-year', data.year > 1 ? data.year - 1 : 'Prior year');
+    text('selected-year', data.year);
+    document.getElementById('comparisons').replaceChildren(...data.comparisons.map(item => {
+      const row = document.createElement('tr');
+      [item.label, item.months, amount(item.prior), amount(item.current), percent(item.change)].forEach((value, index) => {
+        const cell = row.insertCell();
+        cell.textContent = value;
+        if (index) cell.className = 'numeric';
+      });
+      return row;
+    }));
     document.getElementById('yearly-rows').replaceChildren(...data.months.map(row => {
       const element = document.createElement('tr');
       const month = element.insertCell();
@@ -92,7 +105,8 @@
       }
       [row.source || '-', `${statuses[row.status]}${row.estimated ? ' (estimate)' : ''}`,
         ...data.labs.map(lab => amount(row.labs === null ? null : row.labs[lab])),
-        amount(row.lab_total), amount(row.other), amount(row.total)].forEach((value, index) => {
+        amount(row.lab_total), amount(row.other), amount(row.total), amount(row.prior_total),
+        percent(row.monthly_change), percent(row.annual_change)].forEach((value, index) => {
         const cell = element.insertCell(); cell.textContent = value;
         if (index >= 2) cell.className = 'numeric';
       });
@@ -140,9 +154,12 @@
   form.addEventListener('submit', load);
   download.addEventListener('click', () => {
     if (!report) return;
-    const rows = [['Month', 'Source', 'Status', ...report.labs, 'Three-lab revenue', 'Other charges', 'Total revenue'],
+    const rows = [['Month', 'Source', 'Status', ...report.labs, 'Three-lab revenue', 'Other charges', 'Total revenue', 'Prior year', 'Monthly change (%)', 'Yearly change (%)'],
       ...report.months.map(row => [row.period, row.source, `${statuses[row.status]}${row.estimated ? ' (estimate)' : ''}`,
-        ...report.labs.map(lab => row.labs === null ? '' : row.labs[lab]), row.lab_total ?? '', row.other ?? '', row.total ?? ''])];
+        ...report.labs.map(lab => row.labs === null ? '' : row.labs[lab]), row.lab_total ?? '', row.other ?? '', row.total ?? '',
+        row.prior_total ?? '', row.monthly_change ?? '', row.annual_change ?? '']),
+      [], ['Revenue', 'Matched months', 'Prior year', 'Selected year', 'Change (%)'],
+      ...report.comparisons.map(item => [item.label, item.months, item.prior ?? '', item.current ?? '', item.change ?? ''])];
     const csv = rows.map(row => row.map(value => `"${String(value).replaceAll('"', '""')}"`).join(',')).join('\r\n');
     const url = URL.createObjectURL(new Blob([csv], {type: 'text/csv;charset=utf-8;'}));
     const link = document.createElement('a'); link.href = url; link.download = `revenue-year-${report.year}.csv`; link.click();

@@ -10,6 +10,7 @@ from nemo_app.billing.constants import DESIRED_LAB_ORDER, DETAIL_SECTION_ORDER
 from nemo_app.billing.invoice_model import InvoiceDocument
 from nemo_app.billing.text import month_label
 
+from .charge_types import charge_type_label
 from .excel_styles import (
     BOLD,
     BORDER,
@@ -34,7 +35,7 @@ def _write_detail_table(worksheet, row: int, frame: pd.DataFrame, show_subsidy: 
             source.get("Start_dt"),
             source.get("User", ""),
             source.get("Item_norm", ""),
-            source.get("Type", ""),
+            charge_type_label(source.get("Type", "")),
             source.get("Project", ""),
             source.get("Quantity"),
             source.get("Rate", ""),
@@ -89,10 +90,15 @@ def render_invoice_workbook(document: InvoiceDocument, output_path: Path) -> Pat
         worksheet[coordinate].font = BOLD
     worksheet["B4"].font = worksheet["E4"].font = worksheet["K4"].font = TITLE
     worksheet["H4"].number_format = "yyyy-mm-dd hh:mm"
+    if document.purchase_order:
+        worksheet["J5"] = "PO Number"
+        worksheet["J5"].font = BOLD
+        worksheet["K5"] = document.purchase_order
+        worksheet["K5"].data_type = "s"
 
     row = 6
     style_table_header(worksheet, row, 1, ["Lab", "Total Cost"])
-    for lab, total in sorted(document.lab_totals.items()):
+    for lab, total in sorted(document.summary_lab_totals.items()):
         row += 1
         worksheet.cell(row, 1, lab).border = BORDER
         cell = worksheet.cell(row, 2, total)
@@ -110,14 +116,31 @@ def render_invoice_workbook(document: InvoiceDocument, output_path: Path) -> Pat
     detail_end_column = 9 if document.show_subsidy else 8
     for lab in DETAIL_SECTION_ORDER:
         lines = document.lines_for_lab(lab)
-        if lines.empty:
+        gold = document.gold_deposition_subtotal if lab == "Consumable" else None
+        if lines.empty and gold is None:
             continue
         worksheet.cell(row, 1, lab).font = Font(bold=True, size=12)
         worksheet.cell(row, 1).fill = SECTION_FILL
         worksheet.merge_cells(
             start_row=row, start_column=1, end_row=row, end_column=detail_end_column
         )
-        row = _write_detail_table(worksheet, row + 1, lines, document.show_subsidy)
+        row = (
+            row + 1
+            if lines.empty
+            else _write_detail_table(worksheet, row + 1, lines, document.show_subsidy)
+        )
+        if gold is not None:
+            thickness, cost = gold
+            worksheet.merge_cells(
+                start_row=row, start_column=1, end_row=row, end_column=detail_end_column - 1
+            )
+            worksheet.cell(
+                row, 1, f"Gold deposition subtotal ({thickness:g} nm billed)"
+            ).font = BOLD
+            cell = worksheet.cell(row, detail_end_column, cost)
+            cell.font = BOLD
+            cell.number_format = CURRENCY_FORMAT
+            row += 2
 
     if document.access_fee_project:
         worksheet.cell(row, 1, "Access fee").font = Font(bold=True, size=12)

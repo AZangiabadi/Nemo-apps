@@ -82,6 +82,10 @@ class ImporterTests(unittest.TestCase):
             self.assertTrue(result.dry_run)
             self.assertTrue(any("'type': 42" in action for action in client.actions))
             self.assertTrue(any("'category': 42" in action for action in client.actions))
+            self.assertEqual(
+                [row["action"] for row in result.changes],
+                ["New user", "Additional relationship", "New user"],
+            )
             self.assertEqual(result.row_count, 3)
             self.assertEqual(result.project_count, 2)
             self.assertEqual([value[0] for value in progress], list(range(1, 9)))

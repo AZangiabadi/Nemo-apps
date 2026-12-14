@@ -38,6 +38,7 @@ class ReportApiTests(unittest.TestCase):
             store.claim_next("test-worker")
             store.complete(
                 job_id,
+                worker_id=store.get(job_id).worker_id,
                 summary="Ready",
                 result={
                     "files": [],
@@ -68,7 +69,8 @@ class ReportApiTests(unittest.TestCase):
             self.assertEqual(data["users"][0]["Missed Reservations"], 7)
             other_id = store.enqueue("active_users", title="Active", payload={})
             other_page = client.get(f"/jobs/{other_id}").get_data(as_text=True)
-            self.assertIn("JSON.stringify", other_page)
+            self.assertNotIn("JSON.stringify", other_page)
+            self.assertIn("Technical log", other_page)
             self.assertNotIn("missed_reservations.js", other_page)
 
     def config(self, root, token="read-only-test"):

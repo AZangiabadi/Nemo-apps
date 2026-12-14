@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import datetime as dt
+from dataclasses import replace
 from pathlib import Path
 
 import pandas as pd
@@ -10,6 +11,7 @@ from nemo_app.billing.constants import DESIRED_LAB_ORDER
 from nemo_app.billing.invoice_model import InvoiceDocument
 from nemo_app.billing.text import month_label, parse_nemo_datetime, safe_filename
 
+from .charge_types import GOLD_DEPOSITION_LABEL, GOLD_DEPOSITION_TYPE
 from .pdf_renderer import render_invoice_pdf
 
 
@@ -105,7 +107,9 @@ def parse_invoice_workbook(path: Path) -> InvoiceDocument:
                         start if isinstance(start, dt.datetime) else parse_nemo_datetime(start)
                     )
                     type_value = _text(sheet.cell(source_row, headers["Type"]).value)
-                    is_consumable = lab == "Consumable"
+                    if type_value == GOLD_DEPOSITION_LABEL:
+                        type_value = GOLD_DEPOSITION_TYPE
+                    is_consumable = lab == "Consumable" or type_value == GOLD_DEPOSITION_TYPE
                     is_staff = item.lower() == "staff time" or type_value.lower() == "staff_charge"
                     records.append(
                         {
@@ -141,7 +145,7 @@ def parse_invoice_workbook(path: Path) -> InvoiceDocument:
         frame = pd.DataFrame(records)
         frame["Period"] = period
         frame["Billable User Key"] = frame["User"]
-        return InvoiceDocument.from_frame(
+        document = InvoiceDocument.from_frame(
             frame,
             pi_key=_text(sheet["B5"].value),
             pi_name=_text(sheet["B4"].value) or "UNKNOWN_PI",
@@ -150,6 +154,9 @@ def parse_invoice_workbook(path: Path) -> InvoiceDocument:
             invoice_number=_text(sheet["K4"].value) or f"CNI-{period.replace('-', '')}",
             access_fee_override=_read_access_fee(sheet),
         )
+        if _text(sheet["J5"].value) == "PO Number":
+            document = replace(document, purchase_order=_text(sheet["K5"].value))
+        return document
     finally:
         workbook.close()
 

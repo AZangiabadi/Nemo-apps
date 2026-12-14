@@ -57,6 +57,18 @@ class QualificationImporterTests(unittest.TestCase):
                 log=logs.append,
             )
 
+            self.assertEqual(result.changes[1]["repeated"], "Yes")
+            self.assertEqual(
+                [row["action"] for row in result.changes],
+                [
+                    "New qualification",
+                    "Unchanged",
+                    "Update date",
+                    "Unchanged",
+                    "Missing user",
+                    "Invalid tool",
+                ],
+            )
             self.assertEqual(result.row_count, 6)
             self.assertEqual(result.created_count, 1)
             self.assertEqual(result.updated_count, 1)

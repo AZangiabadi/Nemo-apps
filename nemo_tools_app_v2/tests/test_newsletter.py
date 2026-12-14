@@ -238,6 +238,7 @@ class NewsletterWebTests(unittest.TestCase):
         job = self.store.claim_next("test")
         self.store.complete(
             job.id,
+            worker_id=self.store.get(job.id).worker_id,
             summary="Compared",
             result={
                 "files": [],
@@ -272,6 +273,42 @@ class NewsletterWebTests(unittest.TestCase):
         self.assertEqual(
             self.store.get_secrets(identifier)["mailchimp_key"], "secret-mailchimp-us11"
         )
+
+    def test_running_comparison_has_no_review_button_and_redirects_on_success(self):
+        identifier = self.store.enqueue("newsletter_compare", title="Compare", payload={})
+        page = self.client.get(f"/jobs/{identifier}")
+        self.assertEqual(page.status_code, 200)
+        self.assertNotIn(b'id="newsletter-review"', page.data)
+        self.assertNotIn(b"Review newsletter comparison", page.data)
+        self.assertIn(b"window.location.replace(reviewUrl)", page.data)
+        self.assertIn(f"/tools/newsletter/review/{identifier}".encode(), page.data)
+        self.assertIn(b"reviewUrl && data.status === 'completed'", page.data)
+        self.assertEqual(self.client.get(f"/tools/newsletter/review/{identifier}").status_code, 404)
+        self.store.claim_next("test")
+        self.store.fail(
+            identifier, worker_id=self.store.get(identifier).worker_id, error="Comparison failed"
+        )
+        self.assertEqual(self.client.get(f"/jobs/{identifier}").status_code, 200)
+
+    def test_completed_comparison_job_opens_review_directly(self):
+        identifier = self.comparison()
+        page = self.client.get(f"/jobs/{identifier}")
+        self.assertEqual(page.status_code, 302)
+        self.assertEqual(page.headers["Location"], f"/tools/newsletter/review/{identifier}")
+        self.assertEqual(
+            self.client.get(f"/jobs/{identifier}", follow_redirects=True).status_code, 200
+        )
+        other = self.store.enqueue("newsletter_add", title="Add", payload={})
+        self.store.claim_next("test")
+        self.store.complete(
+            other,
+            worker_id=self.store.get(other).worker_id,
+            summary="Done",
+            result={"files": [], "data": {}},
+        )
+        page = self.client.get(f"/jobs/{other}")
+        self.assertEqual(page.status_code, 200)
+        self.assertNotIn(b"/tools/newsletter/review/", page.data)
 
     def test_review_requires_selection_and_permission_and_rejects_unsubscribed(self):
         identifier = self.comparison()

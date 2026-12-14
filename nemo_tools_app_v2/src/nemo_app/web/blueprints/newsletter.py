@@ -6,7 +6,7 @@ from flask import Blueprint, abort, flash, render_template, request
 
 from nemo_app.mailchimp import MailchimpClient
 
-from ..common import checkbox, config, job_redirect, job_store, read_only_api_secrets
+from ..common import checkbox, config, enqueue_job, job_redirect, job_store, read_only_api_secrets
 
 newsletter_blueprint = Blueprint("newsletter", __name__)
 
@@ -46,7 +46,7 @@ def compare():
     except ValueError as exc:
         flash(str(exc), "error")
         return render_template("newsletter_form.html"), 400
-    identifier = job_store().enqueue(
+    identifier = enqueue_job(
         "newsletter_compare",
         title="Newsletter comparison",
         payload={
@@ -93,7 +93,12 @@ def submit(job_id: str):
             "error",
         )
         return render_template("newsletter_review.html", job=job, data=data), 400
-    identifier = job_store().enqueue(
+    try:
+        secrets = job_store().get_secrets(job.id)
+    except ValueError:
+        flash("Comparison credentials are unavailable. Run a new comparison.", "error")
+        return render_template("newsletter_form.html"), 400
+    identifier = enqueue_job(
         "newsletter_add",
         title="Approved newsletter additions",
         payload={
@@ -105,6 +110,6 @@ def submit(job_id: str):
             "consent_confirmed": True,
             "approved_at": dt.datetime.now(dt.UTC).isoformat(),
         },
-        secrets=job_store().get_secrets(job.id),
+        secrets=secrets,
     )
     return job_redirect(identifier)

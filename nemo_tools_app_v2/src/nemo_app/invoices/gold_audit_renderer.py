@@ -7,7 +7,7 @@ from openpyxl.formatting.rule import FormulaRule
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.worksheet.table import Table, TableStyleInfo
 
-from nemo_app.billing.gold_audit import GoldAuditReport
+from nemo_app.billing.gold_audit import AMBIGUOUS_MATCH_NOTE, GoldAuditReport
 
 HEADER_FILL = PatternFill("solid", fgColor="8A6700")
 TITLE_FILL = PatternFill("solid", fgColor="FFF2CC")
@@ -115,9 +115,10 @@ def render_gold_audit_workbook(
                     (
                         record.notes,
                         (
-                            "Billing source: Tool log"
-                            if record.logged_nm is not None and not record.notes
-                            else "Billing source: User input fallback"
+                            "Billing source: Tool log (rounded to whole nm)"
+                            if record.logged_nm is not None
+                            and AMBIGUOUS_MATCH_NOTE not in record.notes
+                            else "Not billed: no unambiguous tool-log match"
                         )
                         if record.event_id is not None
                         else "Not billed: no matched usage event",

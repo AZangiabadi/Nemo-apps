@@ -85,15 +85,15 @@ class RevenueGoldLog:
 
 
 class RevenueTests(unittest.TestCase):
-    def test_gold_prefers_tool_log_and_falls_back_when_unavailable_or_unreliable(self):
+    def test_gold_uses_only_reliable_tool_log_values(self):
         from unittest.mock import Mock
 
-        for mode, expected, source_name in (
-            ("good", 44, "Tool log"),
-            ("missing", 27.5, "User input fallback"),
-            ("warning", 27.5, "User input fallback"),
-            ("timeout", 27.5, "User input fallback"),
-            ("unconfigured", 27.5, "User input fallback"),
+        for mode, expected_cost in (
+            ("good", 44),
+            ("missing", None),
+            ("warning", 44),
+            ("timeout", None),
+            ("unconfigured", None),
         ):
             with self.subTest(mode=mode):
                 client = Mock()
@@ -110,9 +110,12 @@ class RevenueTests(unittest.TestCase):
                     options=InvoiceOptions(),
                     gold_log_client=None if mode == "unconfigured" else client,
                 ).documents
-                gold = docs[0].lines.loc[docs[0].lines["Type"].eq("gold_deposition")].iloc[0]
-                self.assertEqual(gold["Cost"], expected)
-                self.assertEqual(gold["Gold Thickness Source"], source_name)
+                gold = docs[0].lines.loc[docs[0].lines["Type"].eq("gold_deposition")]
+                if expected_cost is None:
+                    self.assertTrue(gold.empty)
+                else:
+                    self.assertEqual(gold.iloc[0]["Cost"], expected_cost)
+                    self.assertEqual(gold.iloc[0]["Gold Thickness Source"], "Tool log")
 
     def test_reconciles_caps_gold_fees_waivers_and_exported_invoices(self):
         for hourly_caps, expected in ((True, 1452.5), (False, 1652.5)):
@@ -237,7 +240,7 @@ class RevenueTests(unittest.TestCase):
                 run_job(config, store, job)
             completed = client.get(status_url)
             self.assertEqual(completed.json["status"], "completed")
-            self.assertEqual(completed.json["data"]["total"], 1452.5)
+            self.assertEqual(completed.json["data"]["total"], 1425.0)
             self.assertEqual(completed.headers["Cache-Control"], "no-store")
             self.assertNotIn("test-token", completed.get_data(as_text=True))
             saved = client.post(
@@ -267,7 +270,7 @@ class RevenueTests(unittest.TestCase):
                 payload={"billing_month": "2026-04"},
             )
             store.claim_next("test-failure")
-            store.fail(failed_id, error="API unavailable")
+            store.fail(failed_id, worker_id=store.get(failed_id).worker_id, error="API unavailable")
             self.assertEqual(
                 store.revenue_snapshot("2026-04", hourly_caps=True), saved.json["data"]
             )
@@ -315,6 +318,7 @@ class RevenueTests(unittest.TestCase):
             for identifier, total in (("b-second", 200), ("a-first", 100)):
                 store.complete(
                     identifier,
+                    worker_id=store.get(identifier).worker_id,
                     summary="Complete",
                     result={
                         "data": {

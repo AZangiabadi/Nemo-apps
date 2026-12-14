@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{% block title %}NEMO Tools Hub{% endblock %}</title>
   <link rel="icon" type="image/jpeg" href="{{ url_for('core.asset', name='nemo-logo') }}">
-  <link rel="stylesheet" href="{{ url_for('static', filename='app.css') }}?v=20260923-1">
+  <link rel="stylesheet" href="{{ url_for('static', filename='app.css') }}?v=20261214-1">
   {% block head %}{% endblock %}
 </head>
 <body class="{% block body_class %}{% endblock %}">
@@ -26,6 +26,7 @@
         <a href="{{ url_for('revenue.page') }}">Revenue</a>
         <a href="{{ url_for('administration.import_form') }}">Import</a>
         <a href="{{ url_for('dashboard.page') }}">Jumbotron</a>
+        <a href="{{ url_for('jobs.history') }}">Jobs</a>
         {% if session.get('authenticated') %}
           <form class="nav-form" method="post" action="{{ url_for('auth.logout') }}">
             <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">

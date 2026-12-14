@@ -3,7 +3,7 @@ from __future__ import annotations
 import datetime as dt
 import zipfile
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import pandas as pd
@@ -26,6 +26,7 @@ from nemo_app.billing.gold_audit import (
 from nemo_app.billing.invoice_model import InvoiceDocument
 from nemo_app.billing.prepare import exclude_waived_charges, prepare_usage_dataframe
 from nemo_app.billing.text import month_label, safe_filename
+from nemo_app.invoices.purchase_orders import match_purchase_orders
 from nemo_app.nemo.metadata import MetadataRepository, project_pi
 
 from .customization import DEFAULT_INVOICE_CUSTOMIZATION, InvoiceCustomization
@@ -66,6 +67,8 @@ class InvoiceCalculation:
     documents: tuple[InvoiceDocument, ...]
     gold_audit: GoldAuditReport
     row_count: int
+    stages: dict[str, float] = field(default_factory=dict)
+    po_statuses: tuple[str, ...] = ()
 
 
 def make_invoice_number(
@@ -178,9 +181,19 @@ def calculate_invoices(
     adjustments = metadata.adjustments(use_cache=options.use_cache)
     consumables = metadata.consumable_labs(use_cache=options.use_cache)
     source = csv_path.copy() if isinstance(csv_path, pd.DataFrame) else pd.read_csv(csv_path)
+
+    if "Cost" not in source:
+        raise ValueError("Billing source is missing the Cost column")
+
+    def total(frame):
+        return float(pd.to_numeric(frame["Cost"], errors="coerce").sum())
+
+    stages = {"Billing source": total(source)}
     source = exclude_waived_charges(source)
+    stages["Waived charges removed"] = total(source)
     no_charge_projects = {name for name, project in projects.items() if project.get("no_charge")}
     source = source.loc[~source["Project"].isin(no_charge_projects)].copy()
+    stages["No-charge projects removed"] = total(source)
     if source.empty:
         raise NoInvoiceableRows(
             "No invoiceable rows remain after excluding waived charges and no-charge projects."
@@ -193,6 +206,7 @@ def calculate_invoices(
         project_map=projects,
         adjustment_requests=adjustments,
         filter_invoice_quantities=True,
+        audit=stages,
         apply_hourly_caps=options.apply_hourly_caps,
     )
     tool_ids = angstrom_tool_ids(tools)
@@ -220,7 +234,7 @@ def calculate_invoices(
             log_payload = gold_log_client.fetch_gold_runs(log_start.date(), log_end.date())
             log_source_status = "Connected to Angstrom log application"
         except (requests.RequestException, TimeoutError, ValueError, RuntimeError):
-            log_source_status = "Tool log unavailable; gold billing uses user input fallback"
+            log_source_status = "Tool log unavailable; no gold deposition charges were added"
     elif gold_log_client:
         log_source_status = "No Angstrom usage rows were present in the uploaded CSV"
     gold_audit = build_gold_audit_report(
@@ -236,7 +250,9 @@ def calculate_invoices(
         tools_by_id=tools,
         projects_by_name=projects,
     )
+    stages["Gold deposition"] = total(prepared)
     prepared = prepared.loc[~prepared["IsMissedReservation"].fillna(False)].copy()
+    stages["Missed reservations removed"] = total(prepared)
     if prepared.empty:
         raise NoInvoiceableRows("No invoiceable rows remain after filtering the CSV.")
     pi_values = prepared["Project"].apply(lambda value: project_pi(str(value), projects))
@@ -288,7 +304,17 @@ def calculate_invoices(
         if progress:
             progress(index, len(groups), f"{name} {month_label(period)}")
 
-    return InvoiceCalculation(tuple(documents), gold_audit, len(prepared))
+    stages["Billable groups and lab rounding"] = sum(doc.usage_total for doc in documents)
+    stages["Access fees"] = sum(doc.invoice_total for doc in documents)
+    return InvoiceCalculation(tuple(documents), gold_audit, len(prepared), stages)
+
+
+def calculation_progress(progress):
+    if progress:
+        return lambda index, count, message: progress(
+            index, 2 * count + 2, f"Calculating · {message}"
+        )
+    return None
 
 
 def generate_invoices(
@@ -303,6 +329,8 @@ def generate_invoices(
     generated_at: dt.datetime | None = None,
     gold_log_client: AngstromLogClient | None = None,
     customization: InvoiceCustomization | None = None,
+    po_rows: list[list[str]] | None = None,
+    po_log: Callable[[str], None] | None = None,
 ) -> InvoiceResult:
     if not options.generate_excel and not options.generate_pdf:
         raise ValueError("Select at least one invoice output format.")
@@ -311,20 +339,60 @@ def generate_invoices(
         csv_path,
         metadata=metadata,
         options=options,
-        progress=progress,
+        progress=calculation_progress(progress),
         timezone=timezone,
         generated_at=generated_at,
         gold_log_client=gold_log_client,
         customization=customization,
     )
+    calculation = assign_orders(calculation, po_rows, po_log)
+    return render_invoices(
+        calculation,
+        output_dir,
+        options=options,
+        customization=customization,
+        logo_path=logo_path,
+        progress=progress,
+    )
+
+
+def assign_orders(calculation: InvoiceCalculation, po_rows, po_log=None) -> InvoiceCalculation:
+    statuses = []
     documents = list(calculation.documents)
+    if po_rows is not None:
+        numbers, skipped = match_purchase_orders(po_rows, documents, statuses=statuses)
+        documents = [
+            replace(document, purchase_order=number) if number else document
+            for document, number in zip(documents, numbers, strict=True)
+        ]
+        if po_log:
+            po_log(
+                f"PO lookup: {sum(bool(number) for number in numbers)} matched; "
+                f"{skipped} ambiguous or partial-period matches skipped."
+            )
+    return replace(calculation, documents=tuple(documents), po_statuses=tuple(statuses))
+
+
+def render_invoices(
+    calculation: InvoiceCalculation,
+    output_dir: Path,
+    *,
+    options: InvoiceOptions,
+    customization: InvoiceCustomization,
+    logo_path: Path | None = None,
+    progress: ProgressCallback | None = None,
+) -> InvoiceResult:
+    documents = calculation.documents
     gold_audit = calculation.gold_audit
     generated_at = documents[0].generated_at
     output_dir.mkdir(parents=True, exist_ok=True)
     used_names: set[str] = set()
     files: list[Path] = []
     excel_count = pdf_count = 0
-    for document in documents:
+    count = len(documents)
+    for index, document in enumerate(documents):
+        if progress:
+            progress(count + index, 2 * count + 2, f"Rendering invoice {index + 1} of {count}")
         name, period = document.pi_name, document.period
         base_name = f"{safe_filename(name)} {month_label(period)}"
         candidate = base_name
@@ -347,6 +415,8 @@ def generate_invoices(
             )
             pdf_count += 1
 
+    if progress:
+        progress(2 * count, 2 * count + 2, "Building contact and gold audit reports")
     periods = sorted({document.period for document in documents})
     contact_name = (
         f"CNI-Nemo-Invoice-PI-Contacts-{month_label(periods[0])}.xlsx"
@@ -360,6 +430,12 @@ def generate_invoices(
         else f"CNI-Nemo-Gold-Deposition-Audit-{generated_at.strftime('%Y%m%d-%H%M%S')}.xlsx"
     )
     files.append(render_gold_audit_workbook(gold_audit, output_dir / audit_name))
+    if progress:
+        progress(
+            2 * count + 1,
+            2 * count + 2,
+            "Packaging downloads" if options.make_zip else "Checking downloads",
+        )
     if options.make_zip:
         archive_name = (
             f"CNI-Nemo-Invoices-{month_label(periods[0])}.zip"

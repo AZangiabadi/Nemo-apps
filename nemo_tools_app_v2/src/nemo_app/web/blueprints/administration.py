@@ -7,7 +7,7 @@ from flask import Blueprint, flash, render_template, request, send_file
 from openpyxl import Workbook
 from openpyxl.styles import Font, PatternFill
 
-from ..common import checkbox, enqueue_upload_job, job_redirect, job_store
+from ..common import checkbox, enqueue_job, enqueue_upload_job, job_redirect
 
 administration_blueprint = Blueprint("administration", __name__)
 
@@ -105,7 +105,7 @@ def replacement_submit():
         flash("Token, old value, and target value are required.", "error")
         return render_template("replacement_form.html"), 400
     job_id = str(uuid.uuid4())
-    job_store().enqueue(
+    enqueue_job(
         "replacement",
         title="Account/project replacement",
         payload={

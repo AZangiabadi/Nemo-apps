@@ -17,6 +17,7 @@ TOOL_TO_LOG_SYSTEM = {
 DEFAULT_MATCH_GRACE_MINUTES = 30
 DEFAULT_ABSOLUTE_TOLERANCE_NM = 1.0
 DEFAULT_RELATIVE_TOLERANCE = 0.05
+AMBIGUOUS_MATCH_NOTE = "Ambiguous tool-log session match"
 
 
 @dataclass(frozen=True, slots=True)
@@ -249,7 +250,7 @@ def build_gold_audit_report(
         )
         notes = "; ".join(filter(None, (log.warning for log in matched)))
         if index in ambiguous:
-            notes = "; ".join(filter(None, (notes, "Ambiguous tool-log session match")))
+            notes = "; ".join(filter(None, (notes, AMBIGUOUS_MATCH_NOTE)))
         rows.append(
             GoldAuditRow(
                 event_id=usage.event_id,
@@ -328,7 +329,7 @@ def billable_logged_thickness(report: GoldAuditReport) -> dict[object, float]:
     for row in report.rows:
         if row.event_id is None:
             continue
-        if row.notes or row.logged_nm is None:
+        if row.logged_nm is None or AMBIGUOUS_MATCH_NOTE in row.notes:
             continue
         thicknesses[row.event_id] = row.logged_nm
     return thicknesses
