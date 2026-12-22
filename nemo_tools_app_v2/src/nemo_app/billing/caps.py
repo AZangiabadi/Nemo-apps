@@ -5,7 +5,7 @@ import math
 import pandas as pd
 
 from .constants import (
-    FORCED_MAX_HOURS_WITHOUT_HOURLY_CAPS,
+    BET_TOOL_ID,
     PROJECT_CAP_BY_APPLICATION,
     TOOL_MAX_HOURS_ALIASES,
     TOOL_MAX_HOURS_BY_NAME,
@@ -30,22 +30,65 @@ def resolve_max_billable_hours(row: pd.Series) -> float | None:
     return TOOL_MAX_HOURS_BY_NAME.get(TOOL_MAX_HOURS_ALIASES.get(key, key))
 
 
+def _bet_billable_minutes(frame: pd.DataFrame) -> dict:
+    usage = frame["Type"].astype(str).str.strip().str.lower().eq("tool_usage")
+    keys = frame["Item"].apply(normalize_tool_key)
+    bet = keys.replace(TOOL_MAX_HOURS_ALIASES).eq("bet")
+    for column in ("Tool ID", "Tool Id", "ToolID", "Tool"):
+        if column in frame:
+            bet |= frame[column].apply(parse_tool_id).eq(BET_TOOL_ID)
+    rows = frame.loc[usage & bet]
+    if rows.empty:
+        return {}
+
+    limit = TOOL_MAX_HOURS_BY_NAME["bet"] * 60
+    remaining = {}
+    billed = {}
+    for index, row in rows.sort_values("Start_dt", kind="stable").iterrows():
+        start = row["Start_dt"]
+        minutes = row["Quantity"]
+        if pd.isna(minutes) or minutes <= 0:
+            continue
+        if pd.isna(start) or not math.isfinite(minutes):
+            raise ValueError("BET daily billing requires a valid start time and duration.")
+        user = billable_user_key(row.dropna())
+        if not user:
+            raise ValueError("BET daily billing requires a username or user name.")
+        # Allocate actual usage across local midnights, keeping one invoice line.
+        billed[index] = 0.0
+        while minutes > 0:
+            midnight = start.normalize() + pd.DateOffset(days=1)
+            portion = min(minutes, (midnight - start).total_seconds() / 60)
+            key = (user, start.date())
+            available = remaining.get(key, limit)
+            billed[index] += min(portion, available)
+            remaining[key] = max(0, available - portion)
+            minutes -= portion
+            start = midnight
+    return billed
+
+
 def _apply_session_caps(frame: pd.DataFrame, maximum_hours: pd.Series) -> pd.DataFrame:
     if frame.empty:
         return frame
     result = frame.copy()
     maximum_hours = pd.to_numeric(maximum_hours, errors="coerce")
     quantity = pd.to_numeric(result["Quantity"], errors="coerce")
+    allowed = maximum_hours * 60.0
+    daily = _bet_billable_minutes(result)
+    if daily:
+        allowed.loc[list(daily)] = list(daily.values())
+        result.loc[list(daily), "Max Billable Hours"] = TOOL_MAX_HOURS_BY_NAME["bet"]
     consumable = result.get("IsConsumable", pd.Series(False, index=result.index)).fillna(False)
     capped = (
-        (~consumable) & maximum_hours.notna() & quantity.notna() & (quantity / 60.0 > maximum_hours)
+        (~consumable) & allowed.notna() & quantity.notna() & (quantity > allowed)
     )
     if not capped.any():
         return result
 
     old_quantity = quantity.loc[capped].astype(float)
     old_cost = pd.to_numeric(result.loc[capped, "Cost"], errors="coerce").fillna(0.0)
-    new_quantity = maximum_hours.loc[capped].astype(float) * 60.0
+    new_quantity = allowed.loc[capped].astype(float)
     result.loc[capped, "Original Quantity"] = old_quantity
     result.loc[capped, "Original Cost"] = old_cost
     result.loc[capped, "Quantity"] = new_quantity
@@ -70,15 +113,8 @@ def apply_forced_caps_when_hourly_caps_ignored(frame: pd.DataFrame) -> pd.DataFr
     if frame.empty:
         return frame.copy()
     result = frame.copy()
-    keys = (
-        result["Item"]
-        .apply(normalize_tool_key)
-        .map(lambda key: TOOL_MAX_HOURS_ALIASES.get(key, key))
-    )
-    forced = keys.map(FORCED_MAX_HOURS_WITHOUT_HOURLY_CAPS)
-    result["Max Billable Hours"] = pd.NA
-    result.loc[forced.notna(), "Max Billable Hours"] = forced.loc[forced.notna()]
-    return _apply_session_caps(result, forced)
+    result["Max Billable Hours"] = float("nan")
+    return _apply_session_caps(result, result["Max Billable Hours"])
 
 
 def scale_costs_to_target(costs: pd.Series, target_total: float) -> pd.Series:

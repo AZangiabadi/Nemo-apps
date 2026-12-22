@@ -290,4 +290,4 @@ TOOL_MAX_HOURS_ALIASES = {
     "fibsamplepreparation": "temfibsamplesprep",
 }
 
-FORCED_MAX_HOURS_WITHOUT_HOURLY_CAPS = {"bet": 48.0}
+BET_TOOL_ID = 53

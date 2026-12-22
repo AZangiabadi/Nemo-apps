@@ -109,7 +109,7 @@ runs through the same `calculate_invoices` service used by Excel/PDF generation,
 including waived/no-charge exclusions, adjustments, minimum-quantity filtering,
 project/session caps, recorded gold deposition charges, and default access fees.
 The session-cap checkbox defaults off to match the invoice form; project caps
-and the forced BET limit still apply. Custom invoice fee overrides are not
+and the BET limit of 9 billable hours per user per calendar day still apply. Custom invoice fee overrides are not
 inferred from previously generated documents.
 
 Charts represent calculated invoice amounts, not collected payments. Daily

@@ -14,6 +14,36 @@ from tests.fixtures import usage_frame
 
 
 class BillingCharacterizationTests(unittest.TestCase):
+    def test_bet_daily_cap_is_shared_across_projects_not_users(self) -> None:
+        source = pd.concat([usage_frame().iloc[[0]]] * 3, ignore_index=True)
+        source["Item"] = "Micrometrics ASAP 2020 HV BET analyzer"
+        source["Quantity"] = 360.0
+        source["Cost"] = 60.0
+        source["End time"] = "04/10/2026 @ 03:00 PM"
+        source.loc[0, ["Start time", "End time", "Project"]] = [
+            "04/10/2026 @ 03:00 PM", "04/10/2026 @ 09:00 PM", "Other project"
+        ]
+        source["Username"] = None
+        source.loc[2, "User"] = "Other user"
+        for hourly in (True, False):
+            result = prepare_usage_dataframe(source, apply_hourly_caps=hourly)
+            self.assertEqual(result["Quantity"].tolist(), [180, 360, 360])
+            self.assertEqual(result["Cost"].tolist(), [30, 60, 60])
+            self.assertEqual(result.loc[0, "Original Cost"], 60)
+
+    def test_bet_overnight_bills_up_to_nine_hours_each_day(self) -> None:
+        source = usage_frame().iloc[[0]].copy()
+        source["Item"] = "Renamed analyzer"
+        source["Tool ID"] = 53
+        source["Start time"] = "04/10/2026 @ 08:00 PM"
+        source["End time"] = "04/11/2026 @ 12:00 PM"
+        source["Quantity"] = 960.0
+        source["Cost"] = 160.0
+        for hourly in (True, False):
+            result = prepare_usage_dataframe(source, apply_hourly_caps=hourly)
+            self.assertEqual(result.loc[0, "Quantity"], 780)
+            self.assertEqual(result.loc[0, "Cost"], 130)
+
     def test_live_tool_metadata_supplies_lab_and_id_cap_after_rename(self) -> None:
         source = usage_frame().iloc[:2].copy()
         source.loc[0, "Item"] = "Renamed PECVD"
